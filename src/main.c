@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <gtk/gtk.h>
 #include "file_picker.h"
+#include "gtk_touch.h"
 #include "rom_compat.h"
 #include "framebuffer_blit.h"
 #include <ctype.h>
@@ -68,6 +69,7 @@ struct Touch {
     struct TouchPoint points[MAX_TOUCH_POINTS];
 };
 static struct Touch touch = { .fd = -1, .tracking_code = -1, .slot_code = -1 };
+static NesGtkTouch gtk_touch;
 
 static int clamp_setting(int value, int minimum, int maximum) {
     if (value < minimum) return minimum;
@@ -560,6 +562,7 @@ static int bit_is_set(const unsigned long *bits, int bit) {
 
 static int open_touch_device(void) {
     int i;
+    if (touch.fd >= 0) return 0;
     for (i = 0; i < INPUT_SCAN_LIMIT; i++) {
         char path[64];
         int fd, xcode = -1, ycode = -1, track = -1, slot = -1;
@@ -639,8 +642,9 @@ static void exit_game(void) {
     in_game = 0;
     paused = 0;
     menu_open = 0;
-    if (touch.fd >= 0) { close(touch.fd); touch.fd = -1; }
+    /* Keep evdev open: launcher and picker use the same raw touchscreen path. */
     touch.was_active = 0;
+    nes_gtk_touch_reset(&gtk_touch);
     fprintf(stderr, "NES: game stopped; returning to launcher window\n");
     fflush(stderr);
     if (gtk_main_level() > 0) gtk_main_quit();
@@ -765,19 +769,44 @@ static void poll_touch(void) {
                 fflush(stderr);
                 touch_debug_reports++;
             }
+            if (any_active) {
+                touch.last_x = first_x;
+                touch.last_y = first_y;
+            }
             if (any_active && !touch.was_active) {
                 if (touch_debug_downs < 32) {
                     fprintf(stderr, "NES: touch down mapped=%d,%d\n", first_x, first_y);
                     fflush(stderr);
                     touch_debug_downs++;
                 }
-                process_touch_point(first_x, first_y);
+                if (in_game)
+                    process_touch_point(first_x, first_y);
+                else
+                    nes_gtk_touch_feed(&gtk_touch, NES_GTK_TOUCH_DOWN,
+                                       first_x, first_y, screen_w, screen_h);
+            } else if (any_active && touch.was_active && !in_game) {
+                nes_gtk_touch_feed(&gtk_touch, NES_GTK_TOUCH_MOVE,
+                                   first_x, first_y, screen_w, screen_h);
+            }
+            if (!any_active && touch.was_active) {
+                if (in_game)
+                    set_controller_mask(0);
+                else
+                    nes_gtk_touch_feed(&gtk_touch, NES_GTK_TOUCH_UP,
+                                       touch.last_x, touch.last_y,
+                                       screen_w, screen_h);
             }
             if (in_game) set_controller_mask(combined_mask);
-            else if (!any_active && touch.was_active) set_controller_mask(0);
             touch.was_active = any_active;
         }
     }
+}
+
+static gboolean poll_launcher_touch(gpointer user_data) {
+    (void)user_data;
+    if (quitting) return FALSE;
+    if (!in_game && touch.fd >= 0) poll_touch();
+    return TRUE;
 }
 
 static uint64_t monotonic_ns(void) {
@@ -1193,10 +1222,17 @@ int main(int argc, char **argv) {
     game_buf = (uint8_t *)malloc((size_t)game_w * game_h);
     if (!game_buf) { free(screen_buf); munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
 
+    nes_gtk_touch_init(&gtk_touch);
+    if (open_touch_device() < 0) {
+        fprintf(stderr, "NES: launcher touchscreen bridge unavailable; GTK/X11 pointer fallback remains active\n");
+        fflush(stderr);
+    }
     main_window = create_main_window();
     fprintf(stderr, "NES: main window ready; waiting for Open Game\n");
     fflush(stderr);
     g_timeout_add(100, poll_quit_signal, NULL);
+    /* Poll raw Kindle touch events during the launcher and ROM picker loops. */
+    g_timeout_add(12, poll_launcher_touch, NULL);
     while (!quitting) {
         if (!in_game) {
             char *rom_path;
