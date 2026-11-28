@@ -136,7 +136,7 @@ test "${#XNES_SOURCES[@]}" -gt 0
     -fomit-frame-pointer -fno-strict-aliasing -ffunction-sections -fdata-sections \
     -Wall -Wextra \
     -Ivendor/FBInk -Ivendor/libxnes/src -Ivendor/snes9x/libretro -Isrc $GTK_CFLAGS \
-    src/main.c src/file_picker.c src/rom_compat.c src/snes_core.c src/framebuffer_blit.c src/audio_output.c "${XNES_SOURCES[@]}" vendor/FBInk/Release/libfbink.a \
+    src/main.c src/file_picker.c src/rom_compat.c src/snes_core.c src/framebuffer_blit.c src/audio_output.c src/save_state.c src/nes_state.c "${XNES_SOURCES[@]}" vendor/FBInk/Release/libfbink.a \
     -Wl,--gc-sections -Wl,--no-undefined -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     $GTK_LIBS -lm -lrt -lpthread -ldl \
     -o dist/nes
