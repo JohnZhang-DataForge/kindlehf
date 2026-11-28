@@ -167,5 +167,16 @@ while read -r needed; do
     fi
 done < <(awk -F'[][]' '/Shared library:/ {print $2}' dist/elf-dynamic.txt)
 
+# Verify direct dependencies of the separately loaded SNES core against the
+# Kindle firmware sysroot as well.
+while read -r needed; do
+    [[ -z "$needed" ]] && continue
+    if ! find "$SYSROOT/lib" "$SYSROOT/usr/lib" -name "$needed" -print -quit 2>/dev/null | grep -q .; then
+        echo "Unresolved SNES core runtime dependency: $needed" >&2
+        exit 1
+    fi
+done < <(awk -F'[][]' '/Shared library:/ {print $2}' dist/snes9x-elf-dynamic.txt)
+
 sha256sum dist/nes | tee dist/nes.sha256
-echo "KindleHF executable build and ELF ABI checks passed."
+sha256sum dist/snes9x_libretro.so | tee dist/snes9x_libretro.so.sha256
+echo "KindleHF NES/SNES build and ELF ABI checks passed."

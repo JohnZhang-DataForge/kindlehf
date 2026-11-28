@@ -7,12 +7,14 @@
 
 APPDIR="/mnt/us/nes"
 BIN="$APPDIR/bin/nes"
+CORE="$APPDIR/bin/snes9x_libretro.so"
 BROWSE_ROOT="/mnt/us"
 export DISPLAY="${DISPLAY:-:0}"
 TMPDIR="${TMPDIR:-/var/tmp}"
-TMPBIN="$TMPDIR/kindlehf-nes-$"
-TMPCORE="$TMPDIR/kindlehf-snes-core-$.so"
+TMPBIN="$TMPDIR/kindlehf-nes-$$"
+TMPCORE="$TMPDIR/kindlehf-snes-core-$$.so"
 LOG="$APPDIR/nes.log"
+unset KINDLEHF_SNES_CORE
 
 mkdir -p "$APPDIR/saves" "$APPDIR/bin"
 
@@ -22,10 +24,10 @@ if [ ! -f "$BIN" ]; then
     exit 1
 fi
 
-if [ ! -x "$TMPDIR" ]; then
+if [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ] || [ ! -x "$TMPDIR" ]; then
     TMPDIR="/tmp"
-    TMPBIN="$TMPDIR/kindlehf-nes-$"
-TMPCORE="$TMPDIR/kindlehf-snes-core-$.so"
+    TMPBIN="$TMPDIR/kindlehf-nes-$$"
+    TMPCORE="$TMPDIR/kindlehf-snes-core-$$.so"
 fi
 
 cleanup() {
@@ -41,10 +43,11 @@ if ! cp "$BIN" "$TMPBIN" || ! chmod 700 "$TMPBIN"; then
     exit 1
 fi
 
-if [ -f "$APPDIR/bin/snes9x_libretro.so" ]; then
-    if cp "$APPDIR/bin/snes9x_libretro.so" "$TMPCORE" && chmod 700 "$TMPCORE"; then
+if [ -s "$CORE" ]; then
+    if cp "$CORE" "$TMPCORE" && chmod 700 "$TMPCORE"; then
         export KINDLEHF_SNES_CORE="$TMPCORE"
     else
+        rm -f "$TMPCORE"
         echo "KindleHF Emulator: SNES core could not be staged; NES games remain available."
     fi
 else

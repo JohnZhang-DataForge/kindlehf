@@ -161,12 +161,25 @@ static bool snes_environment(unsigned command, void *data) {
     case RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY:
         if (data) { *(const char **)data = SNES_CONTENT_DIR; return true; }
         return false;
-    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
+        enum retro_pixel_format requested;
         if (!data) return false;
-        g_core.pixel_format = *(const enum retro_pixel_format *)data;
-        return g_core.pixel_format == RETRO_PIXEL_FORMAT_XRGB8888 ||
-               g_core.pixel_format == RETRO_PIXEL_FORMAT_RGB565 ||
-               g_core.pixel_format == RETRO_PIXEL_FORMAT_0RGB1555;
+        requested = *(const enum retro_pixel_format *)data;
+        if (requested != RETRO_PIXEL_FORMAT_XRGB8888 &&
+            requested != RETRO_PIXEL_FORMAT_RGB565 &&
+            requested != RETRO_PIXEL_FORMAT_0RGB1555)
+            return false;
+        g_core.pixel_format = requested;
+        return true;
+    }
+#ifdef RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE
+    case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+        if (data) {
+            *(unsigned *)data = RETRO_AV_ENABLE_VIDEO;
+            return true;
+        }
+        return false;
+#endif
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
         if (data) { *(bool *)data = true; return true; }
         return false;
