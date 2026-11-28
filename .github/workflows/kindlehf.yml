@@ -45,11 +45,11 @@ jobs:
             -Ivendor/libxnes/src tests/test_core.c "${XNES_SOURCES[@]}" \
             -lm -o build/host/test_core
           build/host/test_core build/host/homebrew-mapper0.nes
-          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc -Ivendor/libxnes/src \\
-            src/nes_state.c tests/test_nes_state.c "${XNES_SOURCES[@]}" \\
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc -Ivendor/libxnes/src \
+            src/nes_state.c tests/test_nes_state.c "${XNES_SOURCES[@]}" \
             -lm -o build/host/test_nes_state
           build/host/test_nes_state build/host/homebrew-mapper0.nes
-          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \\
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
             src/save_state.c tests/test_save_state.c -o build/host/test_save_state
           build/host/test_save_state
           gcc -std=gnu11 -O2 -Wall -Wextra -Ivendor/libxnes/src \
@@ -100,7 +100,6 @@ jobs:
           cp COPYING LICENSE-NOTES.txt "$PKG/"
           cp THIRD_PARTY_LICENSES/libxnes-MIT.txt "$PKG/THIRD_PARTY_LICENSES/"
           cp THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt "$PKG/THIRD_PARTY_LICENSES/"
-          cp nes/saves/README.txt "$PKG/nes/saves/README.txt"
           cp dist/KindleHF-Source.tar.gz "$PKG/KindleHF-Source.tar.gz"
           (cd "$PKG" && zip -qr ../KindleHF-Install.zip .)
           (cd dist && sha256sum KindleHF-Install.zip KindleHF-Source.tar.gz nes snes9x_libretro.so > SHA256SUMS)
