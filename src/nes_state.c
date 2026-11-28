@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void make_portable(uint8_t *data) {
+static void make_portable(struct xnes_ctx_t *ctx, uint8_t *data) {
     size_t offset = 0;
     struct xnes_cpu_t *cpu;
     struct xnes_dma_t *dma;
@@ -21,8 +21,8 @@ static void make_portable(uint8_t *data) {
     cpu->debugger = NULL;
     dma->ctx = NULL;
     ppu->ctx = NULL;
-    ppu->front = (uint8_t *)(uintptr_t)(ppu->front == ppu->front_buf ? 1u : 2u);
-    ppu->back = (uint8_t *)(uintptr_t)(ppu->back == ppu->front_buf ? 1u : 2u);
+    ppu->front = (uint8_t *)(uintptr_t)(ppu->front == ctx->ppu.front_buf ? 1u : 2u);
+    ppu->back = (uint8_t *)(uintptr_t)(ppu->back == ctx->ppu.front_buf ? 1u : 2u);
     apu->ctx = NULL;
     apu->dmc.ctx = NULL;
     apu->audio_data = NULL;
@@ -105,7 +105,7 @@ int nes_state_export(struct xnes_ctx_t *ctx, struct xnes_state_t *state,
     copy = (uint8_t *)malloc(state->length);
     if (!copy) return -1;
     memcpy(copy, state->buffer, state->length);
-    make_portable(copy);
+    make_portable(ctx, copy);
     *data_out = copy;
     *size_out = state->length;
     return 0;
