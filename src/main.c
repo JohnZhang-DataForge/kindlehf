@@ -392,7 +392,8 @@ static void draw_game_menu(void) {
 }
 
 static void update_game_viewport(int source_width, int source_height) {
-    int available_width = screen_w - 24, available_height = screen_h - 270;
+    int available_width = screen_w - 24;
+    int available_height = screen_h - (active_system == SYSTEM_SNES ? 320 : 270);
     if (source_width < 1 || source_height < 1 || available_width < 1 || available_height < 1) return;
     if ((long long)source_width * available_height > (long long)source_height * available_width) {
         game_w = available_width; game_h = game_w * source_height / source_width;
@@ -725,8 +726,8 @@ static void poll_touch(void) {
                 if (in_game && !menu_open) combined_mask |= game_mask_at(x, y);
             }
             if (touch_debug_reports < 32) {
-                fprintf(stderr, "NES: touch report active=%d x=%d y=%d mask=0x%04x previous=%d in_game=%d menu=%d\n",
-                        any_active, first_x, first_y, combined_mask,
+                fprintf(stderr, "KindleHF: touch report active=%d x=%d y=%d mask=0x%04x previous=%d in_game=%d menu=%d\n",
+                        any_active, first_x, first_y, (unsigned)combined_mask,
                         touch.was_active, in_game, menu_open);
                 fflush(stderr);
                 touch_debug_reports++;

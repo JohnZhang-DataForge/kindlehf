@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev
 
-      - name: Host-side NES core and controller tests
+      - name: Host-side NES/SNES core and controller tests
         run: |
           mkdir -p build/host vendor
           git clone https://github.com/snes9xgit/snes9x vendor/snes9x
@@ -73,6 +73,10 @@ jobs:
         run: |
           printf 'libxnes=45cab8022732542d0a8c6eddd4fb26c393744afe\\nSnes9x=1bcc369e89f08243e0a462882fb1f3e42e51de3a\\nFBInk=bab62e96716ef978dab52048eb4d1c79a8eecfa7\\nKindleSDK=b4a6c99d718a7cf74935f36105c62491b4336a61\\n' > vendor/UPSTREAM_VERSIONS.txt
           tar --exclude-vcs --exclude='./build' --exclude='./dist' \
+            --exclude='vendor/snes9x/*.o' --exclude='vendor/snes9x/*.a' \
+            --exclude='vendor/snes9x/*.so' --exclude='vendor/snes9x/libretro/*.o' \
+            --exclude='vendor/snes9x/libretro/*.a' --exclude='vendor/snes9x/libretro/*.so' \
+            --exclude='vendor/FBInk/Release/*.o' --exclude='vendor/FBInk/Release/*.a' \
             -czf dist/KindleHF-Source.tar.gz .
           PKG="$PWD/dist/package"
           mkdir -p "$PKG/documents" "$PKG/nes/bin" "$PKG/nes/saves" "$PKG/THIRD_PARTY_LICENSES"
