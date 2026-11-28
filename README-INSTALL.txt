@@ -47,8 +47,11 @@ NES gameplay:
 - A/B: lower-right.
 - SELECT/START: lower middle.
 - BACK: upper-left, returns to the emulator window.
-- MENU: top center; opens Resume / Back to Library / Quit Emulator.
+- MENU: top center; opens Resume, Save State, Load State, Change Slot, Bluetooth Audio, Back to Library, and Quit Emulator.
 - PAUSE/RESUME: upper-right.
+- MENU > SAVE STATE SLOT: saves the current game into the selected slot.
+- MENU > LOAD STATE SLOT: restores the selected slot.
+- MENU > CHANGE SLOT: cycles between slots 1, 2, and 3.
 - MENU > BLUETOOTH AUDIO ON/OFF: toggles game sound output to a paired Bluetooth headset or speaker.
 
 SNES gameplay:
@@ -64,7 +67,8 @@ The current Kindle reports one multitouch slot, so simultaneous multi-finger but
 NOTES AND LIMITATIONS
 ---------------------
 - Bluetooth audio uses the Kindle firmware GStreamer `mixersink`. Pair headphones or a speaker in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before launching a game. KindleHF does not pair devices itself; Bluetooth volume is controlled by Kindle settings.
-- Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
+- Three save-state slots are supported per ROM for both NES and SNES. Files are stored in `/mnt/us/nes/saves/`; each slot is tied to the ROM contents by CRC32.
+- Save states capture emulator memory and CPU/device state. They are not the same as battery-backed SRAM saves.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
 - E-ink refreshes are batched; the display does not update at 60 FPS.
