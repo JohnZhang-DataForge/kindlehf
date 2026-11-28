@@ -315,8 +315,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
         xnes_set_speed(nes, 1.0f);
         xnes_set_audio(nes, NULL, nes_audio_sample, 44100);
         nes_state = xnes_state_alloc(nes, 1);
-        if (!nes_state) fprintf(stderr, "KindleHF: NES save-state allocation failed; saves disabled for this game
-");
+        if (!nes_state) fprintf(stderr, "KindleHF: NES save-state allocation failed; saves disabled for this game\n");
         active_system = SYSTEM_NES;
         fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
                 mapper, normalized ? "yes" : "no");
@@ -414,6 +413,7 @@ static void draw_game_ui(void) {
 }
 
 static void show_plain_error_dialog(GtkWindow *parent, const char *message);
+static void draw_game_menu(void);
 
 static int transfer_game_state(int load, char *message, size_t message_size) {
     char path[1024], error[192] = {0};
@@ -769,7 +769,7 @@ static void unload_game_core(void) {
     else if (active_system == SYSTEM_SNES) snes_core_unload();
     nes = NULL;
     active_system = SYSTEM_NONE;
-    active_rom_path[0] = ' ';
+    active_rom_path[0] = '\0';
     active_rom_crc = 0;
 }
 static void exit_game(void) {
