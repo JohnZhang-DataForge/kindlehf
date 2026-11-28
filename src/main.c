@@ -975,7 +975,7 @@ static void on_display_setting_changed(GtkRange *range, gpointer user_data) {
         case 3: max_display_fps = clamp_setting(value, 4, 20); break;
         default: return;
     }
-    fprintf(stderr, "NES: setting changed id=%d value=%d brightness=%d contrast=%d max_display_fps=%d\\n",
+    fprintf(stderr, "NES: setting changed id=%d value=%d brightness=%d contrast=%d max_display_fps=%d\n",
             setting, value, brightness_level, contrast_level, max_display_fps);
     fflush(stderr);
     save_settings();
@@ -987,7 +987,7 @@ static void on_dark_mode_toggled(GtkToggleButton *button, gpointer user_data) {
         apply_theme_recursive(main_window, dark_mode ? TRUE : FALSE);
         gtk_widget_queue_draw(main_window);
     }
-    fprintf(stderr, "NES: setting changed dark_mode=%d\\n", dark_mode);
+    fprintf(stderr, "NES: setting changed dark_mode=%d\n", dark_mode);
     fflush(stderr);
     save_settings();
     (void)user_data;
