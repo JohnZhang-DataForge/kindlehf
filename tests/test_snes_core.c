@@ -9,6 +9,9 @@ int main(int argc, char **argv) {
     char error[256];
     FILE *rom;
     uint64_t frame_ns;
+    uint8_t state[sizeof(uint32_t)];
+    size_t state_size = 0;
+    uint32_t frame_counter;
 
     if (argc != 2) {
         fprintf(stderr, "usage: test_snes_core mock-core.so\n");
@@ -42,6 +45,27 @@ int main(int argc, char **argv) {
         frame[0] != 0x00ff0000u) {
         fprintf(stderr, "SNES video/input bridge failed: frame=%ux%u pitch=%lu pixel=%08x\n",
                 width, height, (unsigned long)pitch, frame ? frame[0] : 0u);
+        return 1;
+    }
+    if (snes_core_serialize_size(&state_size) != 0 || state_size != sizeof(state) ||
+        snes_core_serialize(state, state_size) != 0) {
+        fprintf(stderr, "SNES serialize failed\\n");
+        return 1;
+    }
+    frame_counter = frame[1];
+    if (!snes_core_run_frame()) return 1;
+    frame = snes_core_get_frame(&width, &height, &pitch);
+    if (!frame || frame[1] != frame_counter + 1u) {
+        fprintf(stderr, "SNES mock frame counter did not advance\\n");
+        return 1;
+    }
+    if (snes_core_unserialize(state, state_size) != 0 || !snes_core_run_frame()) {
+        fprintf(stderr, "SNES unserialize failed\\n");
+        return 1;
+    }
+    frame = snes_core_get_frame(&width, &height, &pitch);
+    if (!frame || frame[1] != frame_counter + 1u) {
+        fprintf(stderr, "SNES state did not restore frame counter\\n");
         return 1;
     }
     snes_core_unload();
