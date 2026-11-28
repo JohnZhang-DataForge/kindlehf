@@ -5,8 +5,10 @@ VERSION 0.1.11 — FIRST-SCREEN STARTUP AND MAPPER 227
 --------------------------------------------------------
 The in-game top bar provides BACK (return to the emulator window), MENU
 (Resume / Back to Library / Quit Emulator), and PAUSE/RESUME. The main-window
-Options information dialog is non-modal. The game viewport starts below the
-toolbar so gameplay refreshes cannot overwrite the top-bar labels. D-pad
+Options button opens a Gambatte-K2-style settings page with persistent
+brightness, contrast, max display FPS, and dark launcher theme controls. The
+game viewport starts below the toolbar so gameplay refreshes cannot overwrite
+the top-bar labels. D-pad
 direction letters sit inside their respective arms, and SELECT/START are
 larger, centered high-contrast buttons. The bitmap font bit order is corrected
 so all overlay labels display upright. The initial game image and controls are
