@@ -199,7 +199,7 @@ static int create_pipeline(unsigned input_rate) {
         }
     }
 
-    fprintf(stderr, "KindleHF audio: GStreamer %d pipeline started (input=%u Hz, output=44100 Hz)\\n",
+    fprintf(stderr, "KindleHF audio: GStreamer %d pipeline started (input=%u Hz, output=44100 Hz)\n",
             g_gst_version, input_rate);
     fflush(stderr);
     return 0;
