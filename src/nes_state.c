@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void make_portable(struct xnes_ctx_t *ctx, uint8_t *data) {
+static int make_portable(struct xnes_ctx_t *ctx, uint8_t *data) {
     size_t offset = 0;
     struct xnes_cpu_t *cpu;
     struct xnes_dma_t *dma;
@@ -16,6 +16,10 @@ static void make_portable(struct xnes_ctx_t *ctx, uint8_t *data) {
     ppu = (struct xnes_ppu_t *)(data + offset); offset += sizeof(*ppu);
     apu = (struct xnes_apu_t *)(data + offset); offset += sizeof(*apu);
     cart = (struct xnes_cartridge_t *)(data + offset);
+
+    if ((ppu->front != ctx->ppu.front_buf && ppu->front != ctx->ppu.back_buf) ||
+        (ppu->back != ctx->ppu.front_buf && ppu->back != ctx->ppu.back_buf))
+        return -1;
 
     cpu->ctx = NULL;
     cpu->debugger = NULL;
@@ -42,6 +46,7 @@ static void make_portable(struct xnes_ctx_t *ctx, uint8_t *data) {
     cart->mapper.ppu_write = NULL;
     cart->mapper.apu_step = NULL;
     cart->mapper.ppu_step = NULL;
+    return 0;
 }
 
 static int rebind_pointers(struct xnes_ctx_t *ctx, uint8_t *data) {
@@ -105,7 +110,7 @@ int nes_state_export(struct xnes_ctx_t *ctx, struct xnes_state_t *state,
     copy = (uint8_t *)malloc(state->length);
     if (!copy) return -1;
     memcpy(copy, state->buffer, state->length);
-    make_portable(ctx, copy);
+    if (make_portable(ctx, copy) != 0) { free(copy); return -1; }
     *data_out = copy;
     *size_out = state->length;
     return 0;
