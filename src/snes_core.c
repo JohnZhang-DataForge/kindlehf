@@ -175,7 +175,7 @@ static bool snes_environment(unsigned command, void *data) {
 #ifdef RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE
     case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
         if (data) {
-            *(unsigned *)data = RETRO_AV_ENABLE_VIDEO;
+            *(unsigned *)data = 1u; /* RETRO_AV_ENABLE_VIDEO: keep video, suppress audio. */
             return true;
         }
         return false;
