@@ -1,7 +1,7 @@
 KINDLEHF EMULATOR — INSTALLATION
 =================================
 
-VERSION 0.2.0 — NES + SNES SUPPORT PREVIEW
+DEVELOPMENT BUILD — NES + SNES + BLUETOOTH AUDIO
 ------------------------------------------
 
 TARGET
@@ -49,6 +49,7 @@ NES gameplay:
 - BACK: upper-left, returns to the emulator window.
 - MENU: top center; opens Resume / Back to Library / Quit Emulator.
 - PAUSE/RESUME: upper-right.
+- MENU > BLUETOOTH AUDIO ON/OFF: toggles game sound output to a paired Bluetooth headset or speaker.
 
 SNES gameplay:
 - D-pad: lower-left.
@@ -62,7 +63,7 @@ The current Kindle reports one multitouch slot, so simultaneous multi-finger but
 
 NOTES AND LIMITATIONS
 ---------------------
-- Audio is disabled.
+- Bluetooth audio uses the Kindle firmware GStreamer `mixersink`. Pair headphones or a speaker in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before launching a game. KindleHF does not pair devices itself; Bluetooth volume is controlled by Kindle settings.
 - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
