@@ -4,6 +4,7 @@
 #include "rom_compat.h"
 #include "snes_core.h"
 #include "framebuffer_blit.h"
+#include "audio_output.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +47,7 @@ static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window;
 static int picker_requested;
 static int in_game, paused, menu_open;
+static int audio_enabled = 1;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
@@ -84,6 +86,24 @@ static const uint8_t font5x7[36][5] = {
 };
 
 static void on_signal(int sig) { (void)sig; quitting = 1; }
+
+static void nes_audio_sample(void *data, float sample) {
+    (void)data;
+    audio_output_write_mono_float(sample);
+}
+
+static unsigned active_audio_sample_rate(void) {
+    return active_system == SYSTEM_SNES ? snes_core_sample_rate() : 44100u;
+}
+
+static void start_game_audio(void) {
+    if (!audio_enabled) return;
+    if (audio_output_start(active_audio_sample_rate()) != 0) {
+        audio_enabled = 0;
+        fprintf(stderr, "KindleHF: Bluetooth audio unavailable; game will continue silently.\\n");
+        fflush(stderr);
+    }
+}
 
 static void fill_rect(uint8_t *buf, int w, int h, int x, int y, int rw, int rh, uint8_t c) {
     int yy;
@@ -277,6 +297,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         xnes_set_speed(nes, 1.0f);
+        xnes_set_audio(nes, NULL, nes_audio_sample, 44100);
         active_system = SYSTEM_NES;
         fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
                 mapper, normalized ? "yes" : "no");
@@ -298,6 +319,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
     in_game = 1;
     paused = 0;
     menu_open = 0;
+    start_game_audio();
     return 0;
 }
 
@@ -370,23 +392,36 @@ static void draw_game_ui(void) {
 }
 
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 48 / 100;
-    int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
-    int bw = pw - 48, bh = ph / 6;
+    int pw = screen_w * 80 / 100, ph = screen_h * 56 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 22 / 100;
+    int bw = pw - 48, bh = ph / 7;
+    int y_resume = ph / 5 - bh / 2;
+    int y_audio = (ph * 2) / 5 - bh / 2;
+    int y_library = (ph * 3) / 5 - bh / 2;
+    int y_quit = (ph * 4) / 5 - bh / 2;
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
     rect(panel, pw, ph, 0, 0, pw, ph, 0);
-    center_text(panel, pw, ph, 24, "GAME OPTIONS", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/4, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/4, bw, bh, 0);
-    center_text(panel, pw, ph, ph/4 + bh/2 - 7, "RESUME", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, ph/2 + bh/2 - 15, "BACK TO LIBRARY", 2, 0);
-    fill_rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, (ph*3)/4 + bh/2 - 15, "QUIT EMULATOR", 2, 0);
+    center_text(panel, pw, ph, 20, "GAME OPTIONS", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_resume, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_resume, bw, bh, 0);
+    center_text(panel, pw, ph, y_resume + bh/2 - 7, "RESUME", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_audio, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_audio, bw, bh, 0);
+    center_text(panel, pw, ph, y_audio + bh/2 - 7,
+                audio_enabled ? "BLUETOOTH AUDIO ON" : "BLUETOOTH AUDIO OFF", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_library, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_library, bw, bh, 0);
+    center_text(panel, pw, ph, y_library + bh/2 - 7, "BACK TO LIBRARY", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_quit, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_quit, bw, bh, 0);
+    center_text(panel, pw, ph, y_quit + bh/2 - 7, "QUIT EMULATOR", 2, 0);
+
     show_raw(panel, pw, ph, px, py, WFM_GC16);
     free(panel);
 }
@@ -595,6 +630,7 @@ static int scale_axis(int v, int minv, int maxv, int outmax) {
 }
 
 static void unload_game_core(void) {
+    audio_output_stop();
     if (active_system == SYSTEM_NES && nes) xnes_ctx_free(nes);
     else if (active_system == SYSTEM_SNES) snes_core_unload();
     nes = NULL;
@@ -617,12 +653,13 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 48 / 100;
-        int button_h = panel_h / 6;
-        int rel_y = y - screen_h * 26 / 100;
-        int resume_y = panel_h / 4;
-        int library_y = panel_h / 2 - 8;
-        int quit_y = (panel_h * 3) / 4 - 8;
+        int panel_h = screen_h * 56 / 100;
+        int button_h = panel_h / 7;
+        int rel_y = y - screen_h * 22 / 100;
+        int resume_y = panel_h / 5 - button_h / 2;
+        int audio_y = (panel_h * 2) / 5 - button_h / 2;
+        int library_y = (panel_h * 3) / 5 - button_h / 2;
+        int quit_y = (panel_h * 4) / 5 - button_h / 2;
         if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0;
@@ -630,6 +667,12 @@ static void process_touch_point(int x, int y) {
             draw_game_ui();
             render_game(1);
             fprintf(stderr, "NES: in-game menu action=resume\\n");
+        } else if (rel_y >= audio_y && rel_y < audio_y + button_h) {
+            audio_enabled = !audio_enabled;
+            if (audio_enabled) start_game_audio();
+            else audio_output_stop();
+            fprintf(stderr, "KindleHF: Bluetooth audio %s\\n", audio_enabled ? "enabled" : "disabled");
+            draw_game_menu();
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
             fprintf(stderr, "NES: in-game menu action=back-to-library\\n");
             exit_game();
@@ -765,6 +808,13 @@ static gboolean game_tick(gpointer user_data) {
     (void)user_data;
     if (quitting || !in_game) return FALSE;
     poll_touch();
+    audio_output_poll();
+    if (audio_enabled && !audio_output_is_active()) {
+        audio_enabled = 0;
+        audio_output_stop();
+        fprintf(stderr, "KindleHF: audio output stopped after a playback error\\n");
+        fflush(stderr);
+    }
     if (quitting || !in_game) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
@@ -877,7 +927,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
                                     GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
-                                    "Audio is disabled. Touch controls are shown on the game screen. Use MENU for Resume, Back to Library, or Quit Emulator.");
+                                    "Bluetooth audio is supported through the Kindle firmware. First pair headphones or a speaker in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices, then open a game. During gameplay, tap MENU and choose BLUETOOTH AUDIO ON/OFF. Pairing and volume are managed by Kindle Settings; KindleHF does not scan or pair devices itself.");
     gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
