@@ -100,7 +100,7 @@ static void start_game_audio(void) {
     if (!audio_enabled) return;
     if (audio_output_start(active_audio_sample_rate()) != 0) {
         audio_enabled = 0;
-        fprintf(stderr, "KindleHF: Bluetooth audio unavailable; game will continue silently.\\n");
+        fprintf(stderr, "KindleHF: Bluetooth audio unavailable; game will continue silently.\n");
         fflush(stderr);
     }
 }
@@ -214,11 +214,11 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
     if (waveform == WFM_GC16) {
         int wait_rc = fbink_wait_for_complete(fbfd, 0U);
         if (wait_rc < 0) {
-            fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\\n",
+            fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\n",
                     wait_rc);
             fflush(stderr);
         } else if (display_submit_count <= 3) {
-            fprintf(stderr, "NES: GC16 refresh completed before next update\\n");
+            fprintf(stderr, "NES: GC16 refresh completed before next update\n");
             fflush(stderr);
         }
     }
@@ -666,18 +666,18 @@ static void process_touch_point(int x, int y) {
             paused = 0;
             draw_game_ui();
             render_game(1);
-            fprintf(stderr, "NES: in-game menu action=resume\\n");
+            fprintf(stderr, "NES: in-game menu action=resume\n");
         } else if (rel_y >= audio_y && rel_y < audio_y + button_h) {
             audio_enabled = !audio_enabled;
             if (audio_enabled) start_game_audio();
             else audio_output_stop();
-            fprintf(stderr, "KindleHF: Bluetooth audio %s\\n", audio_enabled ? "enabled" : "disabled");
+            fprintf(stderr, "KindleHF: Bluetooth audio %s\n", audio_enabled ? "enabled" : "disabled");
             draw_game_menu();
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
-            fprintf(stderr, "NES: in-game menu action=back-to-library\\n");
+            fprintf(stderr, "NES: in-game menu action=back-to-library\n");
             exit_game();
         } else if (rel_y >= quit_y && rel_y < quit_y + button_h) {
-            fprintf(stderr, "NES: in-game menu action=quit-emulator\\n");
+            fprintf(stderr, "NES: in-game menu action=quit-emulator\n");
             quitting = 1;
             exit_game();
         }
@@ -812,7 +812,7 @@ static gboolean game_tick(gpointer user_data) {
     if (audio_enabled && !audio_output_is_active()) {
         audio_enabled = 0;
         audio_output_stop();
-        fprintf(stderr, "KindleHF: audio output stopped after a playback error\\n");
+        fprintf(stderr, "KindleHF: audio output stopped after a playback error\n");
         fflush(stderr);
     }
     if (quitting || !in_game) {
@@ -942,7 +942,7 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
     GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\n\\nTap Open Game to choose a .nes or SNES ROM.");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\n\nTap Open Game to choose a .nes or SNES ROM.");
     gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
@@ -1111,7 +1111,7 @@ int main(int argc, char **argv) {
             if (open_touch_device() < 0) {
                 unload_game_core();
                 in_game = 0;
-                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\\n");
+                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\n");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
                                         "Touch input was not found. The game cannot start.");
