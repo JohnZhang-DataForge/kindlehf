@@ -840,6 +840,7 @@ static gboolean game_tick(gpointer user_data) {
  */
 static gboolean begin_game_display(gpointer user_data) {
     int i;
+    int initial_frames = frames_per_refresh();
     uint64_t initial_batch_ns = 0;
     (void)user_data;
     if (!in_game || !nes || quitting) {
@@ -852,7 +853,11 @@ static gboolean begin_game_display(gpointer user_data) {
      * rendered before the first xnes_step_frame(), so the first framebuffer
      * image was the core's power-on blank frame (all pixels palette entry 0).
      */
-    for (i = 0; i < frames_per_refresh(); i++) {
+    /* Keep the v0.1.11 startup fix: always advance at least seven
+     * frames before sampling the PPU front buffer, even at high FPS settings. */
+    if (initial_frames < DISPLAY_BATCH_FRAMES)
+        initial_frames = DISPLAY_BATCH_FRAMES;
+    for (i = 0; i < initial_frames; i++) {
         uint64_t frame_ns = xnes_step_frame(nes);
         if (frame_ns > 0) initial_batch_ns += frame_ns;
     }
