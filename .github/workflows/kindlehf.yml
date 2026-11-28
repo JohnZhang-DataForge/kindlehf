@@ -45,6 +45,13 @@ jobs:
             -Ivendor/libxnes/src tests/test_core.c "${XNES_SOURCES[@]}" \
             -lm -o build/host/test_core
           build/host/test_core build/host/homebrew-mapper0.nes
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc -Ivendor/libxnes/src \\
+            src/nes_state.c tests/test_nes_state.c "${XNES_SOURCES[@]}" \\
+            -lm -o build/host/test_nes_state
+          build/host/test_nes_state build/host/homebrew-mapper0.nes
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \\
+            src/save_state.c tests/test_save_state.c -o build/host/test_save_state
+          build/host/test_save_state
           gcc -std=gnu11 -O2 -Wall -Wextra -Ivendor/libxnes/src \
             tests/test_mapper227.c "${XNES_SOURCES[@]}" -lm -o build/host/test_mapper227
           build/host/test_mapper227
@@ -87,6 +94,7 @@ jobs:
           install -m 0755 "documents/NES Emulator.sh" "$PKG/documents/NES Emulator.sh"
           install -m 0755 dist/nes "$PKG/nes/bin/nes"
           install -m 0644 dist/snes9x_libretro.so "$PKG/nes/bin/snes9x_libretro.so"
+          install -m 0644 nes/saves/README.txt "$PKG/nes/saves/README.txt"
           cp README-INSTALL.txt "$PKG/README-INSTALL.txt"
           cp legal.md "$PKG/legal.md"
           cp COPYING LICENSE-NOTES.txt "$PKG/"
@@ -153,7 +161,8 @@ jobs:
           ### Current limitations
           - Bluetooth devices must be paired in Kindle Settings; the emulator does not scan or pair them.
           - Actual Bluetooth playback and reconnect behavior still require physical Kindle validation.
-          - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
+          - Adds three persistent save-state slots per ROM for NES and SNES, with ROM identity checks and checksummed atomic writes.
+          - Battery-backed SRAM persistence is separate from save states and is not yet validated on a physical Kindle.
           - Snes9x core options are not exposed by the current frontend.
           - Not all NES mappers, SNES enhancement chips, or cartridge variants are guaranteed to work.
           EOF
