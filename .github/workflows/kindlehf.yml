@@ -34,6 +34,11 @@ jobs:
             src/file_picker.c tests/test_file_picker.c \
             $(pkg-config --libs gtk+-2.0) -lm -o build/host/test_file_picker
           xvfb-run -a build/host/test_file_picker
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-deprecated-declarations \\
+            -Isrc $(pkg-config --cflags gtk+-2.0) \\
+            src/gtk_touch.c tests/test_gtk_touch.c \\
+            $(pkg-config --libs gtk+-2.0) -o build/host/test_gtk_touch
+          xvfb-run -a build/host/test_gtk_touch
           git clone https://github.com/xboot/libxnes vendor/libxnes
           git -C vendor/libxnes checkout --detach 45cab8022732542d0a8c6eddd4fb26c393744afe
           bash patches/apply-libxnes-mapper227.sh vendor/libxnes
