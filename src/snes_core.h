@@ -28,5 +28,6 @@ void snes_core_set_buttons(uint16_t buttons);
 const uint32_t *snes_core_get_frame(unsigned *width, unsigned *height,
                                     size_t *pitch_bytes);
 uint64_t snes_core_frame_time_ns(void);
+unsigned snes_core_sample_rate(void);
 
 #endif
