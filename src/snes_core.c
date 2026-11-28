@@ -33,6 +33,9 @@ typedef struct {
     bool (*load_game)(const struct retro_game_info *);
     void (*unload_game)(void);
     void (*run)(void);
+    size_t (*serialize_size)(void);
+    bool (*serialize)(void *, size_t);
+    bool (*unserialize)(const void *, size_t);
     void (*get_av_info)(struct retro_system_av_info *);
     void (*set_controller_port_device)(unsigned, unsigned);
     int initialized;
@@ -314,6 +317,9 @@ int snes_core_load(const char *core_path, const char *rom_path,
     LOAD_CORE_SYMBOL(load_game, "retro_load_game");
     LOAD_CORE_SYMBOL(unload_game, "retro_unload_game");
     LOAD_CORE_SYMBOL(run, "retro_run");
+    LOAD_CORE_SYMBOL(serialize_size, "retro_serialize_size");
+    LOAD_CORE_SYMBOL(serialize, "retro_serialize");
+    LOAD_CORE_SYMBOL(unserialize, "retro_unserialize");
     LOAD_CORE_SYMBOL(get_av_info, "retro_get_system_av_info");
     LOAD_CORE_SYMBOL(set_controller_port_device, "retro_set_controller_port_device");
 
@@ -411,4 +417,28 @@ uint64_t snes_core_frame_time_ns(void) {
 
 unsigned snes_core_sample_rate(void) {
     return g_sample_rate;
+}
+
+int snes_core_serialize_size(size_t *size_out) {
+    size_t size;
+    if (!size_out || !g_core.game_loaded || !g_core.serialize_size) return -1;
+    size = g_core.serialize_size();
+    if (!size || size > 64u * 1024u * 1024u) return -1;
+    *size_out = size;
+    return 0;
+}
+
+int snes_core_serialize(void *data, size_t size) {
+    size_t required;
+    if (!data || snes_core_serialize_size(&required) != 0 || size != required ||
+        !g_core.serialize) return -1;
+    return g_core.serialize(data, size) ? 0 : -1;
+}
+
+int snes_core_unserialize(const void *data, size_t size) {
+    size_t required;
+    if (!data || snes_core_serialize_size(&required) != 0 || size != required ||
+        !g_core.unserialize) return -1;
+    g_buttons = 0;
+    return g_core.unserialize(data, size) ? 0 : -1;
 }
