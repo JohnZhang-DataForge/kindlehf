@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (snes_core_sample_rate() != 32040u) {
-        fprintf(stderr, "unexpected SNES sample rate: %u\\n", snes_core_sample_rate());
+        fprintf(stderr, "unexpected SNES sample rate: %u\n", snes_core_sample_rate());
         return 1;
     }
     frame_ns = snes_core_frame_time_ns();
