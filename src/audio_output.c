@@ -73,13 +73,20 @@ static void free_parse_error(void *error, char *debug) {
     if (debug && g_free_fn) g_free_fn(debug);
 }
 
-static void close_gstreamer(void) {
-    if (g_bus && gst_object_unref_fn) gst_object_unref_fn(g_bus);
+static void release_gstreamer_pipeline(void) {
     if (g_pipeline && gst_element_set_state_fn)
         gst_element_set_state_fn(g_pipeline, GST_STATE_NULL);
+    if (g_bus && gst_object_unref_fn) gst_object_unref_fn(g_bus);
     if (g_pipeline && gst_object_unref_fn) gst_object_unref_fn(g_pipeline);
     g_bus = NULL;
     g_pipeline = NULL;
+}
+
+/* GStreamer is initialized once and kept loaded for the process lifetime.
+ * Repeated dlclose/reload cycles after gst_init are not safe on all firmware
+ * builds, so stopping a game only tears down its pipeline. */
+static void close_gstreamer_library(void) {
+    release_gstreamer_pipeline();
     if (g_glib_handle) dlclose(g_glib_handle);
     if (g_gst_handle) dlclose(g_gst_handle);
     g_glib_handle = NULL;
@@ -98,12 +105,13 @@ static void close_gstreamer(void) {
 }
 
 static int bind_gstreamer(const char *library, int version) {
+    if (g_gst_handle) return 0;
     g_gst_handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
     if (!g_gst_handle) return -1;
 
 #define LOAD_GST(member, symbol) do { \
     *(void **)(&member) = dlsym(g_gst_handle, symbol); \
-    if (!(member)) { close_gstreamer(); return -1; } \
+    if (!(member)) { close_gstreamer_library(); return -1; } \
 } while (0)
 
     LOAD_GST(gst_init_fn, "gst_init");
@@ -138,57 +146,63 @@ static int create_pipeline(unsigned input_rate) {
     char pipeline_text[1024];
     unsigned i;
 
-    for (i = 0; libraries[i]; i++) {
+    if (!g_gst_handle) {
+        for (i = 0; libraries[i]; i++) {
+            if (bind_gstreamer(libraries[i], versions[i]) == 0) break;
+        }
+    }
+    if (!g_gst_handle) {
+        log_message("Kindle firmware GStreamer runtime is unavailable");
+        return -1;
+    }
+
+    if (g_gst_version == 10) {
+        snprintf(pipeline_text, sizeof(pipeline_text),
+            "filesrc location=\"%s\" ! "
+            "audio/x-raw-int,rate=(int)%u,channels=(int)2,width=(int)16,"
+            "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! "
+            "queue max-size-time=500000000 ! audioconvert ! audioresample ! "
+            "audio/x-raw-int,rate=(int)44100,channels=(int)2,width=(int)16,"
+            "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! mixersink",
+            g_fifo_path, input_rate);
+    } else {
+        snprintf(pipeline_text, sizeof(pipeline_text),
+            "filesrc location=\"%s\" ! "
+            "audio/x-raw,format=(string)S16LE,rate=(int)%u,channels=(int)2,"
+            "layout=(string)interleaved ! queue max-size-time=500000000 ! "
+            "audioconvert ! audioresample ! "
+            "audio/x-raw,format=(string)S16LE,rate=(int)44100,channels=(int)2,"
+            "layout=(string)interleaved ! mixersink",
+            g_fifo_path, input_rate);
+    }
+
+    {
         void *parse_error = NULL;
         char *debug = NULL;
         int state_result;
-
-        if (bind_gstreamer(libraries[i], versions[i]) != 0) continue;
-
-        if (g_gst_version == 10) {
-            snprintf(pipeline_text, sizeof(pipeline_text),
-                "filesrc location=\"%s\" ! "
-                "audio/x-raw-int,rate=(int)%u,channels=(int)2,width=(int)16,"
-                "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! "
-                "queue max-size-time=500000000 ! audioconvert ! audioresample ! "
-                "audio/x-raw-int,rate=(int)44100,channels=(int)2,width=(int)16,"
-                "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! mixersink",
-                g_fifo_path, input_rate);
-        } else {
-            snprintf(pipeline_text, sizeof(pipeline_text),
-                "filesrc location=\"%s\" ! "
-                "audio/x-raw,format=(string)S16LE,rate=(int)%u,channels=(int)2,"
-                "layout=(string)interleaved ! queue max-size-time=500000000 ! "
-                "audioconvert ! audioresample ! "
-                "audio/x-raw,format=(string)S16LE,rate=(int)44100,channels=(int)2,"
-                "layout=(string)interleaved ! mixersink",
-                g_fifo_path, input_rate);
-        }
-
         g_pipeline = gst_parse_launch_fn(pipeline_text, &parse_error);
         if (parse_error) {
-            if (g_error_free_fn || g_free_fn) free_parse_error(parse_error, debug);
-            else log_message("GStreamer rejected the Bluetooth audio pipeline");
+            log_message("GStreamer rejected the Bluetooth audio pipeline");
+            free_parse_error(parse_error, debug);
         }
         if (!g_pipeline || parse_error) {
-            close_gstreamer();
-            continue;
+            release_gstreamer_pipeline();
+            return -1;
         }
 
         g_bus = gst_element_get_bus_fn(g_pipeline);
         state_result = gst_element_set_state_fn(g_pipeline, GST_STATE_PLAYING);
         if (state_result == GST_STATE_CHANGE_FAILURE || !g_bus) {
             log_message("GStreamer could not start the Kindle Bluetooth audio sink");
-            close_gstreamer();
-            continue;
+            release_gstreamer_pipeline();
+            return -1;
         }
-        fprintf(stderr, "KindleHF audio: GStreamer %d pipeline started (input=%u Hz, output=44100 Hz)\n",
-                g_gst_version, input_rate);
-        fflush(stderr);
-        return 0;
     }
-    log_message("GStreamer mixersink is unavailable; pair a Bluetooth audio device and check Kindle firmware audio support");
-    return -1;
+
+    fprintf(stderr, "KindleHF audio: GStreamer %d pipeline started (input=%u Hz, output=44100 Hz)\\n",
+            g_gst_version, input_rate);
+    fflush(stderr);
+    return 0;
 }
 
 static int should_stop(void) {
@@ -355,7 +369,7 @@ int audio_output_start(unsigned input_sample_rate) {
         g_active = 0;
         g_stopping = 1;
         pthread_mutex_unlock(&g_lock);
-        close_gstreamer();
+        release_gstreamer_pipeline();
         unlink(g_fifo_path);
         g_fifo_path[0] = '\0';
         log_message("could not start the audio streaming thread");
@@ -380,7 +394,7 @@ void audio_output_stop(void) {
         pthread_join(g_writer, NULL);
         g_writer_started = 0;
     }
-    close_gstreamer();
+    release_gstreamer_pipeline();
     if (g_fifo_path[0]) unlink(g_fifo_path);
     g_fifo_path[0] = '\0';
 
