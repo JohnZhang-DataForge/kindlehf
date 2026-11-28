@@ -68,7 +68,7 @@ CONTROLS
 - BACK: upper-left, returns to the native GTK2 main window. Tap Open Game to choose another ROM.
 - MENU: top center. Opens an in-game menu with Resume, Back to Library, and Quit Emulator.
 - PAUSE/RESUME: upper-right.
-- The main-window Options dialog is modal and is explicitly presented above the launcher.
+- The main-window Options button switches to a Gambatte-K2-style settings page. Brightness and contrast adjust the game image, Max display FPS controls the e-ink refresh batch, and Dark launcher theme changes the GTK2 launcher appearance. Changes are saved automatically to /mnt/us/nes/config.ini. Audio is shown as unavailable because this build has no audio backend.
 - The launcher starts fullscreen using Kindle's window-manager geometry; it does not force the raw framebuffer dimensions, which can crop the app window. Use Exit Fullscreen to return to windowed mode. While fullscreen, swipe down from the top edge to reveal Kindle's native system toolbar.
 - The current Kindle reports one multitouch slot, so simultaneous multi-finger button combinations may not be supported.
 
