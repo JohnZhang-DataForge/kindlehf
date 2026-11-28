@@ -144,7 +144,12 @@ static int create_pipeline(unsigned input_rate) {
     };
     const int versions[] = {10, 10, 1, 1};
     char pipeline_text[1024];
+    const char *sink_name = "mixersink";
+    const char *test_sink = getenv("KINDLEHF_AUDIO_TEST_SINK");
     unsigned i;
+
+    if (test_sink && strcmp(test_sink, "fakesink") == 0)
+        sink_name = "fakesink";
 
     if (!g_gst_handle) {
         for (i = 0; libraries[i]; i++) {
@@ -163,8 +168,8 @@ static int create_pipeline(unsigned input_rate) {
             "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! "
             "queue max-size-time=500000000 ! audioconvert ! audioresample ! "
             "audio/x-raw-int,rate=(int)44100,channels=(int)2,width=(int)16,"
-            "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! mixersink",
-            g_fifo_path, input_rate);
+            "depth=(int)16,endianness=(int)1234,signed=(boolean)true ! %s",
+            g_fifo_path, input_rate, sink_name);
     } else {
         snprintf(pipeline_text, sizeof(pipeline_text),
             "filesrc location=\"%s\" ! "
@@ -172,8 +177,8 @@ static int create_pipeline(unsigned input_rate) {
             "layout=(string)interleaved ! queue max-size-time=500000000 ! "
             "audioconvert ! audioresample ! "
             "audio/x-raw,format=(string)S16LE,rate=(int)44100,channels=(int)2,"
-            "layout=(string)interleaved ! mixersink",
-            g_fifo_path, input_rate);
+            "layout=(string)interleaved ! %s",
+            g_fifo_path, input_rate, sink_name);
     }
 
     {
