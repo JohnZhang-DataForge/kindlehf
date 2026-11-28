@@ -2,6 +2,7 @@
 
 #include <limits.h>
 #include <string.h>
+#include <stdio.h>
 
 typedef struct {
     GtkWidget *toplevel;
@@ -152,6 +153,29 @@ static void send_tree_event(GtkWidget *widget, GdkEventType type,
     gdk_event_free(event);
 }
 
+static unsigned touch_debug_events;
+
+static void touch_debug(const char *action, GtkWidget *widget,
+                        gint x, gint y) {
+    if (touch_debug_events >= 160) return;
+    fprintf(stderr, "NES: gtk-touch %s widget=%s x=%d y=%d\\n",
+            action, widget ? G_OBJECT_TYPE_NAME(widget) : "(none)", x, y);
+    fflush(stderr);
+    touch_debug_events++;
+}
+
+static gboolean widget_contains_point(GtkWidget *toplevel, GtkWidget *widget,
+                                      gint root_x, gint root_y,
+                                      gint *local_x, gint *local_y) {
+    GtkAllocation allocation;
+    if (!widget_local_point(toplevel, widget, root_x, root_y,
+                            local_x, local_y))
+        return FALSE;
+    gtk_widget_get_allocation(widget, &allocation);
+    return *local_x >= 0 && *local_y >= 0 &&
+           *local_x < allocation.width && *local_y < allocation.height;
+}
+
 static void update_range(GtkWidget *widget, gint local_x) {
     GtkAllocation allocation;
     GtkAdjustment *adjustment;
@@ -202,14 +226,21 @@ void nes_gtk_touch_feed(NesGtkTouch *touch, int phase, int screen_x, int screen_
     if (phase == NES_GTK_TOUCH_DOWN) {
         nes_gtk_touch_reset(touch);
         toplevel = find_toplevel_at(root_x, root_y, &origin_x, &origin_y);
-        if (!toplevel) return;
+        if (!toplevel) {
+            touch_debug("down-no-window", NULL, root_x, root_y);
+            return;
+        }
         target = find_target_at(toplevel, root_x - origin_x, root_y - origin_y);
-        if (!target) return;
+        if (!target) {
+            touch_debug("down-no-target", toplevel, root_x, root_y);
+            return;
+        }
         touch->pressed_widget = g_object_ref(target);
         touch->pressed_toplevel = g_object_ref(toplevel);
         touch->active = 1;
         touch->last_x = screen_x;
         touch->last_y = screen_y;
+        touch_debug("down", target, root_x - origin_x, root_y - origin_y);
 
         if (GTK_IS_TREE_VIEW(target) &&
             widget_local_point(toplevel, target, root_x - origin_x,
@@ -217,8 +248,11 @@ void nes_gtk_touch_feed(NesGtkTouch *touch, int phase, int screen_x, int screen_
             send_tree_event(target, GDK_BUTTON_PRESS, local_x, local_y, 0);
         else if (GTK_IS_RANGE(target) &&
                  widget_local_point(toplevel, target, root_x - origin_x,
-                                    root_y - origin_y, &local_x, &local_y))
+                                    root_y - origin_y, &local_x, &local_y)) {
             update_range(target, local_x);
+            touch_debug("range-down", target, local_x,
+                        (gint)(gtk_range_get_value(GTK_RANGE(target)) + 0.5));
+        }
         return;
     }
 
@@ -241,8 +275,12 @@ void nes_gtk_touch_feed(NesGtkTouch *touch, int phase, int screen_x, int screen_
             send_tree_event(target, GDK_MOTION_NOTIFY, local_x, local_y,
                             GDK_BUTTON1_MASK);
         else if (GTK_IS_RANGE(target) &&
-                 (phase == NES_GTK_TOUCH_MOVE || phase == NES_GTK_TOUCH_UP))
+                 (phase == NES_GTK_TOUCH_MOVE || phase == NES_GTK_TOUCH_UP)) {
             update_range(target, local_x);
+            if (phase == NES_GTK_TOUCH_MOVE)
+                touch_debug("range-move", target, local_x,
+                            (gint)(gtk_range_get_value(GTK_RANGE(target)) + 0.5));
+        }
     }
 
     if (phase == NES_GTK_TOUCH_UP) {
@@ -251,16 +289,28 @@ void nes_gtk_touch_feed(NesGtkTouch *touch, int phase, int screen_x, int screen_
                                    root_y - origin_y, &local_x, &local_y))
                 send_tree_event(target, GDK_BUTTON_RELEASE, local_x, local_y,
                                 GDK_BUTTON1_MASK);
-        } else if (GTK_IS_TOGGLE_BUTTON(target)) {
-            gboolean active = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(target));
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(target), !active);
-        } else if (GTK_IS_BUTTON(target)) {
-            GtkWidget *release_target = find_target_at(
-                toplevel, root_x - origin_x, root_y - origin_y);
-            if (release_target == target)
+            touch_debug("tree-up", target, root_x - origin_x, root_y - origin_y);
+        } else if (GTK_IS_RANGE(target)) {
+            touch_debug("range-up", target, local_x,
+                        (gint)(gtk_range_get_value(GTK_RANGE(target)) + 0.5));
+        } else if (widget_contains_point(toplevel, target,
+                                         root_x - origin_x, root_y - origin_y,
+                                         &local_x, &local_y)) {
+            if (GTK_IS_TOGGLE_BUTTON(target)) {
+                gboolean active = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(target));
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(target), !active);
+                touch_debug(active ? "toggle-off" : "toggle-on",
+                            target, local_x, local_y);
+            } else if (GTK_IS_BUTTON(target)) {
                 gtk_button_clicked(GTK_BUTTON(target));
+                touch_debug("button-click", target, local_x, local_y);
+            }
+        } else {
+            touch_debug("up-outside-target", target,
+                        root_x - origin_x, root_y - origin_y);
         }
         nes_gtk_touch_reset(touch);
+        return;
     }
 
     touch->last_x = screen_x;
