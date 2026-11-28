@@ -9,6 +9,7 @@ static retro_input_state_t input_cb;
 static retro_audio_sample_batch_t audio_batch_cb;
 static unsigned audio_video_enabled;
 static uint32_t frame[256 * 224];
+static uint32_t mock_frame_counter;
 static const int16_t audio_frame[2] = { 123, -123 };
 
 void retro_set_environment(retro_environment_t cb) { environment_cb = cb; }
@@ -41,8 +42,20 @@ void retro_get_system_av_info(struct retro_system_av_info *info) {
     info->timing.fps = 60.0988118623;
     info->timing.sample_rate = 32040.0;
 }
+size_t retro_serialize_size(void) { return sizeof(mock_frame_counter); }
+bool retro_serialize(void *data, size_t size) {
+    if (!data || size != sizeof(mock_frame_counter)) return false;
+    memcpy(data, &mock_frame_counter, sizeof(mock_frame_counter));
+    return true;
+}
+bool retro_unserialize(const void *data, size_t size) {
+    if (!data || size != sizeof(mock_frame_counter)) return false;
+    memcpy(&mock_frame_counter, data, sizeof(mock_frame_counter));
+    return true;
+}
 void retro_run(void) {
     memset(frame, 0, sizeof(frame));
+    frame[1] = mock_frame_counter++;
     if (audio_batch_cb) audio_batch_cb(audio_frame, 1);
     frame[0] = (input_cb && input_cb(0, RETRO_DEVICE_JOYPAD, 0,
                                      RETRO_DEVICE_ID_JOYPAD_A)) ?
