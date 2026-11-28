@@ -57,7 +57,7 @@ jobs:
             -o build/host/mock_snes_core.so
           gcc -std=gnu11 -O2 -Wall -Wextra \
             -Ivendor/snes9x/libretro -Isrc \
-            src/snes_core.c tests/test_snes_core.c -ldl \
+            src/snes_core.c src/audio_output.c tests/test_snes_core.c -ldl -lpthread \
             -o build/host/test_snes_core
           build/host/test_snes_core build/host/mock_snes_core.so
           gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
@@ -65,7 +65,7 @@ jobs:
             -o build/host/test_framebuffer_blit
           build/host/test_framebuffer_blit
           gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \\
-            src/audio_output.c tests/test_audio_output.c -ldl -lpthread \\
+            src/audio_output.c tests/test_audio_output.c -ldl -lpthread \
             -o build/host/test_audio_output
           build/host/test_audio_output
           sh -n "documents/NES Emulator.sh"
