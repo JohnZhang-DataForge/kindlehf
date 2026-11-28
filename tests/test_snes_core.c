@@ -23,6 +23,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SNES core load failed: %s\n", error);
         return 1;
     }
+    if (snes_core_sample_rate() != 32040u) {
+        fprintf(stderr, "unexpected SNES sample rate: %u\\n", snes_core_sample_rate());
+        return 1;
+    }
     frame_ns = snes_core_frame_time_ns();
     if (frame_ns < 16000000ULL || frame_ns > 17000000ULL) {
         fprintf(stderr, "unexpected frame period: %llu\n", (unsigned long long)frame_ns);
