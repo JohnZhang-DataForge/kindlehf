@@ -8,6 +8,7 @@ TOOLCHAIN_TAG="2026.08"
 CROSS="arm-kindlehf-linux-gnueabihf"
 TOOLCHAIN_SHA256="8cc7dfbd71abd78f9e947d6b2e20670288a4402edc7b07176bca791f7eaf87d0"
 LIBXNES_COMMIT="45cab8022732542d0a8c6eddd4fb26c393744afe"
+SNES9X_COMMIT="1bcc369e89f08243e0a462882fb1f3e42e51de3a"
 FBINK_COMMIT="bab62e96716ef978dab52048eb4d1c79a8eecfa7"
 KINDLE_SDK_COMMIT="b4a6c99d718a7cf74935f36105c62491b4336a61"
 PREFIX="$HOME/x-tools/$CROSS"
@@ -24,6 +25,8 @@ fi
 
 export PATH="$PREFIX/bin:$PATH"
 CC="$PREFIX/bin/$CROSS-gcc"
+CXX="$PREFIX/bin/$CROSS-g++"
+AR="$PREFIX/bin/$CROSS-ar"
 STRIP="$PREFIX/bin/$CROSS-strip"
 READELF="$PREFIX/bin/$CROSS-readelf"
 test -x "$CC"
@@ -72,6 +75,40 @@ elif ! grep -qx "libxnes=$LIBXNES_COMMIT" vendor/UPSTREAM_VERSIONS.txt 2>/dev/nu
     exit 1
 fi
 
+if [[ ! -d vendor/snes9x/libretro ]]; then
+    git clone --recurse-submodules https://github.com/snes9xgit/snes9x vendor/snes9x
+fi
+if [[ -d vendor/snes9x/.git ]]; then
+    git -C vendor/snes9x fetch --depth 1 origin "$SNES9X_COMMIT"
+    git -C vendor/snes9x checkout --detach "$SNES9X_COMMIT"
+    git -C vendor/snes9x submodule update --init --recursive
+elif ! grep -qx "Snes9x=$SNES9X_COMMIT" vendor/UPSTREAM_VERSIONS.txt 2>/dev/null; then
+    echo "Bundled Snes9x source is not pinned to $SNES9X_COMMIT" >&2
+    exit 1
+fi
+
+# Build Snes9x as an optional, dynamically loaded libretro module. It is not
+# statically linked into the GPL frontend; its upstream non-commercial license
+# and notices are shipped separately with the optional core.
+make -C vendor/snes9x/libretro clean || true
+CFLAGS="-O2 -DNDEBUG -DARM -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
+CXXFLAGS="-O2 -DNDEBUG -std=gnu++17 -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
+make -j2 -C vendor/snes9x/libretro \
+    platform=unix-armv7-neon-hardfloat HAVE_NEON=1 ARCH=arm \
+    CC="$CC" CXX="$CXX" AR="$AR" LTO= \
+    LDFLAGS="-static-libgcc -static-libstdc++"
+test -s vendor/snes9x/libretro/snes9x_libretro.so
+cp vendor/snes9x/libretro/snes9x_libretro.so dist/snes9x_libretro.so
+"$STRIP" --strip-unneeded dist/snes9x_libretro.so
+file dist/snes9x_libretro.so
+"$READELF" -h dist/snes9x_libretro.so | tee dist/snes9x-elf-header.txt
+"$READELF" -A dist/snes9x_libretro.so | tee dist/snes9x-elf-attributes.txt
+"$READELF" -d dist/snes9x_libretro.so | tee dist/snes9x-elf-dynamic.txt
+grep -q 'Machine:.*ARM' dist/snes9x-elf-header.txt
+grep -q 'Tag_CPU_arch: v7' dist/snes9x-elf-attributes.txt
+grep -q 'Tag_Advanced_SIMD_arch: NEONv1' dist/snes9x-elf-attributes.txt
+grep -q 'Tag_ABI_VFP_args: VFP registers' dist/snes9x-elf-attributes.txt
+
 # Apply the small, source-controlled mapper extension after checking out the
 # pinned upstream core. This keeps the upstream dependency reproducible.
 bash patches/apply-libxnes-mapper227.sh vendor/libxnes
@@ -98,8 +135,8 @@ test "${#XNES_SOURCES[@]}" -gt 0
     -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -mthumb \
     -fomit-frame-pointer -fno-strict-aliasing -ffunction-sections -fdata-sections \
     -Wall -Wextra \
-    -Ivendor/FBInk -Ivendor/libxnes/src -Isrc $GTK_CFLAGS \
-    src/main.c src/file_picker.c src/rom_compat.c src/framebuffer_blit.c "${XNES_SOURCES[@]}" vendor/FBInk/Release/libfbink.a \
+    -Ivendor/FBInk -Ivendor/libxnes/src -Ivendor/snes9x/libretro -Isrc $GTK_CFLAGS \
+    src/main.c src/file_picker.c src/rom_compat.c src/snes_core.c src/framebuffer_blit.c "${XNES_SOURCES[@]}" vendor/FBInk/Release/libfbink.a \
     -Wl,--gc-sections -Wl,--no-undefined -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     $GTK_LIBS -lm -lrt -lpthread -ldl \
     -o dist/nes
@@ -130,5 +167,16 @@ while read -r needed; do
     fi
 done < <(awk -F'[][]' '/Shared library:/ {print $2}' dist/elf-dynamic.txt)
 
+# Verify direct dependencies of the separately loaded SNES core against the
+# Kindle firmware sysroot as well.
+while read -r needed; do
+    [[ -z "$needed" ]] && continue
+    if ! find "$SYSROOT/lib" "$SYSROOT/usr/lib" -name "$needed" -print -quit 2>/dev/null | grep -q .; then
+        echo "Unresolved SNES core runtime dependency: $needed" >&2
+        exit 1
+    fi
+done < <(awk -F'[][]' '/Shared library:/ {print $2}' dist/snes9x-elf-dynamic.txt)
+
 sha256sum dist/nes | tee dist/nes.sha256
-echo "KindleHF executable build and ELF ABI checks passed."
+sha256sum dist/snes9x_libretro.so | tee dist/snes9x_libretro.so.sha256
+echo "KindleHF NES/SNES build and ELF ABI checks passed."

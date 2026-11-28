@@ -1,13 +1,12 @@
 /*
- * Native GTK2 ROM picker for Kindle NES.
+ * Native GTK2 ROM picker for KindleHF.
  *
  * The layout and touch interaction follow the SimpleFilePicker interface in
  * Gambatte-K2 (crazy-electron/gambatte-k2, GPL-3.0): Cancel + current path,
  * a scrollable single-column file list, parent-directory row, directories
  * before ROMs, and drag-to-scroll without treating a drag as a tap.
  *
- * This is a C implementation for NES ROMs and does not use the Gambatte core
- * or libgee. The emulator core remains libxnes.
+ * This C picker lists supported NES and SNES ROM extensions; it does not use the Gambatte core or libgee.
  */
 #define _GNU_SOURCE
 #include "file_picker.h"
@@ -46,11 +45,22 @@ static gboolean path_is_inside(const char *path, const char *root) {
     return strncmp(path, root, n) == 0 && (path[n] == '\0' || path[n] == '/');
 }
 
-static gboolean is_nes_file(const char *name) {
-    size_t n;
-    if (!name) return FALSE;
+static gboolean has_extension(const char *name, const char *extension) {
+    size_t n, ext_n;
+    if (!name || !extension) return FALSE;
     n = strlen(name);
-    return n >= 4 && g_ascii_strcasecmp(name + n - 4, ".nes") == 0;
+    ext_n = strlen(extension);
+    return n >= ext_n && g_ascii_strcasecmp(name + n - ext_n, extension) == 0;
+}
+
+static gboolean is_supported_rom_file(const char *name) {
+    static const char *extensions[] = {
+        ".nes", ".sfc", ".smc", ".swc", ".fig", ".bs", ".st"
+    };
+    size_t i;
+    for (i = 0; i < G_N_ELEMENTS(extensions); i++)
+        if (has_extension(name, extensions[i])) return TRUE;
+    return FALSE;
 }
 
 static gint compare_names(gconstpointer a, gconstpointer b) {
@@ -129,7 +139,7 @@ static gboolean picker_change_directory(NesPicker *picker, const char *path) {
         struct stat st;
         if (g_stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
             g_ptr_array_add(directories, g_strdup(name));
-        } else if (g_stat(full, &st) == 0 && S_ISREG(st.st_mode) && is_nes_file(name)) {
+        } else if (g_stat(full, &st) == 0 && S_ISREG(st.st_mode) && is_supported_rom_file(name)) {
             g_ptr_array_add(files, g_strdup(name));
         }
         g_free(full);
@@ -289,7 +299,7 @@ char *nes_file_picker_run(GtkWindow *parent, const char *root_dir, char *current
 
     picker.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(picker.window),
-                         "L:A_N:application_ID:nes_PC:N_O:URL_DM:PZ_O:U");
+                         "L:A_N:application_ID:kindlehf_PC:N_O:URL_DM:PZ_O:U");
     if (parent) gtk_window_set_transient_for(GTK_WINDOW(picker.window), parent);
     gtk_window_set_default_size(GTK_WINDOW(picker.window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(picker.window), GTK_WIN_POS_CENTER);
@@ -303,7 +313,7 @@ char *nes_file_picker_run(GtkWindow *parent, const char *root_dir, char *current
     gtk_box_pack_start(GTK_BOX(main_vbox), top_hbox, FALSE, FALSE, 0);
 
     cancel_button = gtk_button_new_with_label("cancel");
-    gtk_widget_set_name(cancel_button, "nes-file-picker-cancel");
+    gtk_widget_set_name(cancel_button, "kindlehf-file-picker-cancel");
     gtk_box_pack_start(GTK_BOX(top_hbox), cancel_button, FALSE, FALSE, 0);
     g_signal_connect(cancel_button, "clicked", G_CALLBACK(on_cancel_clicked), &picker);
 
@@ -320,7 +330,7 @@ char *nes_file_picker_run(GtkWindow *parent, const char *root_dir, char *current
 
     picker.store = gtk_list_store_new(N_COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN);
     picker.tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(picker.store));
-    gtk_widget_set_name(picker.tree, "nes-file-picker-tree");
+    gtk_widget_set_name(picker.tree, "kindlehf-file-picker-tree");
     gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(picker.tree), FALSE);
     gtk_tree_view_set_rules_hint(GTK_TREE_VIEW(picker.tree), FALSE);
     gtk_tree_selection_set_mode(

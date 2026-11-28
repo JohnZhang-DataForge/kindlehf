@@ -1,57 +1,76 @@
-# KindleHF 8-bit Console Emulator (NES-compatible)
+# KindleHF Console Emulator (NES + SNES)
 
-Native C NES-compatible emulator frontend for jailbroken Kindle devices running firmware 5.16.3 or newer. First target: Kindle Basic 10th Generation (2019), firmware 5.16.8. See [legal.md](legal.md) for ROM, copyright, trademark, and third-party license notices.
+Native C emulator frontend for jailbroken Kindle devices running firmware 5.16.3 or newer. First target: Kindle Basic 10th Generation (2019), firmware 5.16.8. See [legal.md](legal.md) for ROM, copyright, trademark, and third-party license notices.
 
-The GTK2 shell and ROM picker follow the Gambatte-K2 interaction model; only the frontend/UI is reused as a design reference. NES CPU, PPU, cartridge and mapper emulation are provided by the independent libxnes core.
+The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer are shared by both systems. The NES and SNES emulation cores remain separate:
 
-- NES core: pinned xboot/libxnes (CPU, PPU, cartridge/mapper emulation)
-- Display: FBInk raw framebuffer output for gameplay; Kindle GTK2/X11 window for the ROM picker
-- Input: Linux evdev touchscreen
-- UI: GTK2 frontend with Open Game / Options / Fullscreen / Quit toolbar, plus Gambatte-K2-style `SimpleFilePicker` (Cancel + path, scrollable list, `..`, folders first, touch-drag scrolling); lists `.nes` files only
-- Audio: disabled
-- E-ink: 7 emulated frames per display update; monochrome Bayer conversion and A2 game updates. Not 60 Hz display output.
+- **NES:** pinned xboot/libxnes core, with the repository's mapper compatibility patch.
+- **SNES:** pinned Snes9x libretro core, built as an optional shared library and loaded at runtime through the libretro ABI. It is not statically linked into the frontend.
+- **Display:** FBInk raw framebuffer output for gameplay; Kindle GTK2/X11 window for the ROM picker.
+- **Input:** Linux evdev touchscreen.
+- **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
+- **Audio:** disabled.
+- **E-ink:** seven emulated frames per display update; monochrome Bayer conversion and A2 game updates. This is not 60 Hz display output.
+
+**Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
 
 ## Repository layout
 
-- `src/main.c`: libxnes/FBInk NES gameplay frontend
-- `src/file_picker.c`: GTK2 ROM picker ported to C without the Gambatte Game Boy core or libgee
-- `build.sh`: reproducible KindleHF build
-- `.github/workflows/kindlehf.yml`: public GitHub-hosted runner build and packaging
-- `tests/`: generated mapper-0 test ROM and host core/controller tests
-- `documents/NES Emulator.sh`: SH Integration scriptlet; opens the GTK2 main window
+- `src/main.c`: shared GTK2/FBInk frontend, game lifecycle, touchscreen controls, and frame scaling
+- `src/snes_core.c` / `src/snes_core.h`: dynamic libretro host for the optional SNES core
+- `src/file_picker.c`: GTK2 ROM picker for NES and SNES file extensions
+- `build.sh`: reproducible KindleHF ARM build, including the optional Snes9x shared core
+- `.github/workflows/kindlehf.yml`: public GitHub Actions build, host tests, and installation packaging
+- `tests/`: generated NES test ROM, picker tests, mapper tests, and a mock-libretro SNES bridge test
+- `documents/NES Emulator.sh`: legacy-compatible SH Integration scriptlet; displays as “KindleHF Emulator”
 
-## Supported cartridge mappers
+## Supported ROM extensions
+
+- NES: `.nes`
+- SNES: `.sfc`, `.smc`, `.swc`, `.fig`, `.bs`, `.st`
+
+The picker starts at `/mnt/us`, lists folders first, and remembers the last directory. ROMs can remain in any folder under Kindle USB storage; no `nes/roms/` staging folder is required.
+
+## Supported NES cartridge mappers
 
 The pinned libxnes revision includes mapper implementations for 0, 1, 2, 3, 4, 7, 15, 66, 79, 87, 113, 140, 177, 225, and 241. Not all games or cartridge variants are guaranteed.
 
-## Build
+## Build and test
 
-The public GitHub Actions workflow downloads the pinned KOReader KindleHF toolchain, verifies its SHA-256, checks out pinned FBInk and libxnes commits, compiles the ARM executable, verifies ELF/ABI attributes, runs host-side ROM/core/controller tests, and uploads the installation ZIP and a source archive containing the pinned upstream sources and license texts.
+The public GitHub Actions workflow:
+
+1. Downloads the pinned KOReader KindleHF toolchain and verifies its SHA-256.
+2. Checks out pinned FBInk, libxnes, Snes9x, and Kindle SDK sources.
+3. Builds the NES executable and ARM hard-float Snes9x libretro shared library.
+4. Runs host-side ROM, mapper, picker, and mock-libretro SNES bridge tests.
+5. Verifies ARM ELF/ABI attributes and runtime dependencies.
+6. Uploads an installation ZIP and a source archive containing the pinned upstream sources and license notices.
 
 For a local Linux build: `bash ./build.sh`.
 
-Toolchain: `arm-kindlehf-linux-gnueabihf`, KOReader koxtoolchain 2026.08, plus KindleModding Kindle SDK (pinned commit) to link against firmware GTK2/GLib libraries. The compiler flags follow KOX's KHF target: `-march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -mthumb`. KindleHF is the target documented for Kindle firmware >= 5.16.3. Do not substitute `kindlepw2`.
+Toolchain: `arm-kindlehf-linux-gnueabihf`, KOReader koxtoolchain 2026.08, plus KindleModding Kindle SDK (pinned commit) to link against firmware GTK2/GLib libraries. Compiler flags target ARMv7 hard-float with NEON and Cortex-A7 tuning. KindleHF is the target documented for Kindle firmware >= 5.16.3; do not substitute `kindlepw2`.
 
-## ROM file picker
+## Runtime details
 
-The GTK2 main window presents Open Game, Options, Fullscreen, and Quit. Open Game opens a Gambatte-K2-style dialog: Cancel button and current path at the top, a scrollable single-column list, a `..` parent row, directories first, then `.nes` files, and touch-drag scrolling that does not activate the row. Cancel returns to the main window; exiting a game also returns there. The picker starts at `/mnt/us`. ROMs can remain in any folder under `/mnt/us`; no `nes/roms/` staging folder is required. The GTK2 runtime is supplied by Kindle firmware and is dynamically linked, not bundled.
+The launcher stages both the executable and optional SNES shared library under `/var/tmp` before starting the app because Kindle USB storage may be mounted `noexec`. It exports `KINDLEHF_SNES_CORE` to point at the staged core. If the SNES library is absent, NES games remain available and SNES games report a clear load error.
 
-## Gameplay loop\n\nThe emulator advances the NES core in bounded GLib timer callbacks while keeping the GTK2 main loop active. This avoids starving X11/GTK event dispatch after a ROM is selected and keeps the UI lifecycle responsive. Runtime diagnostics are written to `/mnt/us/nes/nes.log`.\n\n## Current limitations
+The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
+
+## Current limitations
 
 - No audio output.
-- Save states and battery-backed SRAM persistence are not yet wired into the frontend.
-- Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is still required to confirm the exact event node and touch calibration.
-- E-ink refreshes are throttled; emulation cadence and display refresh cadence are separate.
-- A successful cross-build does not prove the app runs correctly on a physical Kindle.
-
-See `README-INSTALL.txt` in the installation ZIP for installation and recovery steps.
-
+- Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated on a Kindle.
+- SNES core options are left at upstream defaults; the current frontend does not expose the Snes9x option menu.
+- Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is required to confirm event-node selection and touch calibration.
+- The e-ink display is updated in batches; emulation cadence and display refresh cadence are separate.
+- A successful cross-build and mock-libretro test do not prove that all commercial or homebrew games run correctly on a physical Kindle.
 
 ## ROM loading troubleshooting
 
-The emulator writes the selected ROM path, file size, iNES header, mapper, validation result, and cartridge-core initialization result to `/mnt/us/nes/nes.log`. Unsupported NES 2.0 headers, CHR-RAM-only images, truncated files, and unsupported mappers are reported explicitly. Error dialogs use plain text rather than stock theme icons because Kindle GTK themes may not provide those icons.
-
+The emulator writes the selected ROM path, file size, NES header/mapper details, and core initialization result to `/mnt/us/nes/nes.log`. If an SNES ROM does not start, confirm that the Snes9x shared library is installed at `/mnt/us/nes/bin/snes9x_libretro.so`, then share the complete log. No commercial ROMs, BIOS files, or game assets are included.
 
 ## NES 2.0 and CHR-RAM compatibility
 
 The frontend normalizes basic NES 2.0 headers that use 8-bit linear PRG/CHR bank counts and no submapper or extended mapper ID. Cartridges without CHR-ROM receive writable compatibility CHR memory for the bundled libxnes mapper implementations. Extended/exponent ROM sizes, extended mapper IDs, and nonzero submappers remain unsupported. Host CI includes a synthetic NES 2.0 MMC1/CHR-RAM cartridge test that loads the core, verifies CHR writes, and steps a frame.
+
+See `README-INSTALL.txt` in the installation ZIP for installation, controls, and recovery steps.

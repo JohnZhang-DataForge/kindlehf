@@ -2,6 +2,7 @@
 #include <gtk/gtk.h>
 #include "file_picker.h"
 #include "rom_compat.h"
+#include "snes_core.h"
 #include "framebuffer_blit.h"
 #include <ctype.h>
 #include <errno.h>
@@ -40,6 +41,8 @@ static int game_x, game_y, game_w, game_h;
 static char root_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static char current_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static struct xnes_ctx_t *nes;
+enum EmulatorSystem { SYSTEM_NONE, SYSTEM_NES, SYSTEM_SNES };
+static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window;
 static int picker_requested;
 static int in_game, paused, menu_open;
@@ -207,80 +210,94 @@ static int path_within_root(const char *path, const char *root) {
     return strncmp(path, root, n) == 0 && (path[n] == '\0' || path[n] == '/');
 }
 
+static int has_extension(const char *path, const char *extension) {
+    const char *dot;
+    if (!path || !extension) return 0;
+    dot = strrchr(path, '.');
+    return dot && strcasecmp(dot, extension) == 0;
+}
+static int is_snes_rom_path(const char *path) {
+    return has_extension(path, ".sfc") || has_extension(path, ".smc") ||
+           has_extension(path, ".swc") || has_extension(path, ".fig") ||
+           has_extension(path, ".bs") || has_extension(path, ".st");
+}
 static int load_rom_path(const char *path, char *error, size_t error_size) {
-    FILE *f;
-    long len = -1;
-    uint8_t *data;
-    uint8_t *core_data = NULL;
-    size_t core_size = 0;
-    int normalized = 0;
-    unsigned mapper = 0;
-
     if (error && error_size) error[0] = '\0';
-    fprintf(stderr, "NES: opening ROM: %s\n", path ? path : "(null)");
+    if (!path) {
+        if (error && error_size) snprintf(error, error_size, "No ROM was selected.");
+        return -1;
+    }
+    fprintf(stderr, "KindleHF: opening ROM: %s\n", path);
     fflush(stderr);
-    f = fopen(path, "rb");
-    if (!f) {
-        if (error && error_size) snprintf(error, error_size, "Cannot open ROM: %s", strerror(errno));
-        fprintf(stderr, "NES: ROM open failed: %s\n", strerror(errno));
-        return -1;
-    }
-    if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 16 ||
-        len > 64L*1024L*1024L || fseek(f, 0, SEEK_SET) != 0) {
-        if (error && error_size) snprintf(error, error_size, "ROM file size is invalid or exceeds 64 MB.");
-        fprintf(stderr, "NES: ROM size/seek check failed (length=%ld)\n", len);
+    if (has_extension(path, ".nes")) {
+        FILE *f;
+        long len = -1;
+        uint8_t *data;
+        uint8_t *core_data = NULL;
+        size_t core_size = 0;
+        int normalized = 0;
+        unsigned mapper = 0;
+        f = fopen(path, "rb");
+        if (!f) {
+            if (error && error_size) snprintf(error, error_size, "Cannot open ROM: %s", strerror(errno));
+            return -1;
+        }
+        if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 16 ||
+            len > 64L*1024L*1024L || fseek(f, 0, SEEK_SET) != 0) {
+            if (error && error_size) snprintf(error, error_size, "ROM file size is invalid or exceeds 64 MB.");
+            fclose(f);
+            return -1;
+        }
+        data = (uint8_t *)malloc((size_t)len);
+        if (!data) {
+            if (error && error_size) snprintf(error, error_size, "Not enough memory to read this ROM.");
+            fclose(f);
+            return -1;
+        }
+        if (fread(data, 1, (size_t)len, f) != (size_t)len) {
+            if (error && error_size) snprintf(error, error_size, "Could not read the complete ROM file.");
+            free(data);
+            fclose(f);
+            return -1;
+        }
         fclose(f);
-        return -1;
-    }
-    fprintf(stderr, "NES: ROM size=%ld bytes\n", len);
-    data = (uint8_t *)malloc((size_t)len);
-    if (!data) {
-        if (error && error_size) snprintf(error, error_size, "Not enough memory to read this ROM.");
-        fprintf(stderr, "NES: ROM allocation failed\n");
-        fclose(f);
-        return -1;
-    }
-    if (fread(data, 1, (size_t)len, f) != (size_t)len) {
-        if (error && error_size) snprintf(error, error_size, "Could not read the complete ROM file.");
-        fprintf(stderr, "NES: ROM read failed\n");
+        if (nes_rom_prepare_for_libxnes(data, (size_t)len, &core_data, &core_size,
+                                        &normalized, &mapper, error, error_size) != 0) {
+            free(data);
+            return -1;
+        }
         free(data);
-        fclose(f);
-        return -1;
-    }
-    fclose(f);
-
-    fprintf(stderr, "NES: source header=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-            data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]);
-    if (nes_rom_prepare_for_libxnes(data, (size_t)len, &core_data, &core_size,
-                                    &normalized, &mapper, error, error_size) != 0) {
-        fprintf(stderr, "NES: ROM preparation failed: %s\n",
-                (error && error_size && error[0]) ? error : "unknown format error");
-        free(data);
-        return -1;
-    }
-    free(data);
-    fprintf(stderr, "NES: prepared ROM mapper=%u size=%lu bytes normalized=%s CHR banks=%u\n",
-            mapper, (unsigned long)core_size, normalized ? "yes" : "no", core_data[5]);
-    fflush(stderr);
-
-    if (nes) {
-        xnes_ctx_free(nes);
-        nes = NULL;
-    }
-    nes = xnes_ctx_alloc(core_data, core_size);
-    free(core_data);
-    if (!nes) {
+        snes_core_unload();
+        if (nes) { xnes_ctx_free(nes); nes = NULL; }
+        nes = xnes_ctx_alloc(core_data, core_size);
+        free(core_data);
+        if (!nes) {
+            if (error && error_size)
+                snprintf(error, error_size, "libxnes does not implement mapper %u or rejected this cartridge.", mapper);
+            return -1;
+        }
+        xnes_set_speed(nes, 1.0f);
+        active_system = SYSTEM_NES;
+        fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
+                mapper, normalized ? "yes" : "no");
+    } else if (is_snes_rom_path(path)) {
+        const char *core_path = getenv("KINDLEHF_SNES_CORE");
+        if (!core_path || !*core_path) core_path = "/mnt/us/nes/bin/snes9x_libretro.so";
+        if (nes) { xnes_ctx_free(nes); nes = NULL; }
+        if (snes_core_load(core_path, path, error, error_size) != 0) {
+            fprintf(stderr, "KindleHF: SNES core load failed: %s\n",
+                    (error && error_size && error[0]) ? error : "unknown error");
+            return -1;
+        }
+        active_system = SYSTEM_SNES;
+    } else {
         if (error && error_size)
-            snprintf(error, error_size, "ROM was normalized, but libxnes does not implement mapper %u or rejected this cartridge.", mapper);
-        fprintf(stderr, "NES: libxnes rejected prepared ROM (mapper=%u)\n", mapper);
+            snprintf(error, error_size, "Unsupported ROM extension. Choose .nes, .sfc, .smc, .swc, .fig, .bs, or .st.");
         return -1;
     }
-    xnes_set_speed(nes, 1.0f);
     in_game = 1;
     paused = 0;
     menu_open = 0;
-    fprintf(stderr, "NES: ROM core initialized successfully (mapper=%u)\n", mapper);
-    fflush(stderr);
     return 0;
 }
 
@@ -308,26 +325,42 @@ static void draw_game_ui(void) {
     draw_text(screen_buf, screen_w, screen_h, 18, 18, "BACK", 2, 255);
     draw_text(screen_buf, screen_w, screen_h, screen_w/2 - 24, 18, "MENU", 2, 255);
     draw_text(screen_buf, screen_w, screen_h, screen_w - 132, 18, paused ? "RESUME" : "PAUSE", 2, 255);
-
     cx = screen_w * 23 / 100; cy = screen_h * 85 / 100; r = screen_w * 13 / 100;
     circle(screen_buf, screen_w, screen_h, cx, cy, r, 0, 0);
     fill_rect(screen_buf, screen_w, screen_h, cx - r/3, cy - r/3, 2*r/3, 2*r/3, 0);
     fill_rect(screen_buf, screen_w, screen_h, cx - r, cy - r/5, 2*r, 2*r/5, 0);
     fill_rect(screen_buf, screen_w, screen_h, cx - r/5, cy - r, 2*r/5, 2*r, 0);
-    /* Put direction labels inside the black D-pad arms so they stay clear
-       of the game viewport and remain legible on the e-ink display. */
     draw_text(screen_buf, screen_w, screen_h, cx - 5, cy - r/2 - 7, "U", 2, 255);
     draw_text(screen_buf, screen_w, screen_h, cx - 5, cy + r/2 - 7, "D", 2, 255);
     draw_text(screen_buf, screen_w, screen_h, cx - r/2 - 5, cy - 7, "L", 2, 255);
     draw_text(screen_buf, screen_w, screen_h, cx + r/2 - 5, cy - 7, "R", 2, 255);
-
-    cx = screen_w * 76 / 100; cy = screen_h * 84 / 100; r = screen_w * 7 / 100;
-    circle(screen_buf, screen_w, screen_h, cx, cy, r, 0, 0);
-    draw_text(screen_buf, screen_w, screen_h, cx - 5, cy - 7, "A", 2, 0);
-    cx = screen_w * 91 / 100;
-    circle(screen_buf, screen_w, screen_h, cx, cy, r, 0, 0);
-    draw_text(screen_buf, screen_w, screen_h, cx - 5, cy - 7, "B", 2, 0);
-
+    if (active_system == SYSTEM_SNES) {
+        int face_x = screen_w * 82 / 100, face_y = screen_h * 84 / 100;
+        int offset = screen_w * 7 / 100, shoulder_y = screen_h * 68 / 100;
+        int shoulder_w = screen_w * 14 / 100, shoulder_h = 30;
+        r = screen_w * 5 / 100;
+        fill_rect(screen_buf, screen_w, screen_h, screen_w*65/100, shoulder_y, shoulder_w, shoulder_h, 232);
+        rect(screen_buf, screen_w, screen_h, screen_w*65/100, shoulder_y, shoulder_w, shoulder_h, 0);
+        draw_text(screen_buf, screen_w, screen_h, screen_w*65/100 + shoulder_w/2 - 5, shoulder_y + 8, "L", 2, 0);
+        fill_rect(screen_buf, screen_w, screen_h, screen_w*82/100, shoulder_y, shoulder_w, shoulder_h, 232);
+        rect(screen_buf, screen_w, screen_h, screen_w*82/100, shoulder_y, shoulder_w, shoulder_h, 0);
+        draw_text(screen_buf, screen_w, screen_h, screen_w*82/100 + shoulder_w/2 - 5, shoulder_y + 8, "R", 2, 0);
+        circle(screen_buf, screen_w, screen_h, face_x - offset, face_y, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, face_x - offset - 5, face_y - 7, "Y", 2, 0);
+        circle(screen_buf, screen_w, screen_h, face_x, face_y - offset, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, face_x - 5, face_y - offset - 7, "X", 2, 0);
+        circle(screen_buf, screen_w, screen_h, face_x, face_y + offset, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, face_x - 5, face_y + offset - 7, "B", 2, 0);
+        circle(screen_buf, screen_w, screen_h, face_x + offset, face_y, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, face_x + offset - 5, face_y - 7, "A", 2, 0);
+    } else {
+        cx = screen_w * 76 / 100; cy = screen_h * 84 / 100; r = screen_w * 7 / 100;
+        circle(screen_buf, screen_w, screen_h, cx, cy, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, cx - 5, cy - 7, "A", 2, 0);
+        cx = screen_w * 91 / 100;
+        circle(screen_buf, screen_w, screen_h, cx, cy, r, 0, 0);
+        draw_text(screen_buf, screen_w, screen_h, cx - 5, cy - 7, "B", 2, 0);
+    }
     fill_rect(screen_buf, screen_w, screen_h, screen_w*43/100, screen_h*78/100, screen_w*13/100, 30, 232);
     rect(screen_buf, screen_w, screen_h, screen_w*43/100, screen_h*78/100, screen_w*13/100, 30, 0);
     draw_text(screen_buf, screen_w, screen_h, screen_w*43/100 + (screen_w*13/100 - 70)/2, screen_h*78/100 + 8, "SELECT", 2, 0);
@@ -358,17 +391,43 @@ static void draw_game_menu(void) {
     free(panel);
 }
 
+static void update_game_viewport(int source_width, int source_height) {
+    int available_width = screen_w - 24;
+    int available_height = screen_h - (active_system == SYSTEM_SNES ? 320 : 270);
+    if (source_width < 1 || source_height < 1 || available_width < 1 || available_height < 1) return;
+    if ((long long)source_width * available_height > (long long)source_height * available_width) {
+        game_w = available_width; game_h = game_w * source_height / source_width;
+    } else {
+        game_h = available_height; game_w = game_h * source_width / source_height;
+    }
+    if (game_w < 1) game_w = 1;
+    if (game_h < 1) game_h = 1;
+    game_x = (screen_w - game_w) / 2;
+    game_y = 60 + (available_height - game_h) / 2;
+}
 static void render_game(int full_refresh) {
-    static const uint8_t bayer[4][4] = {
-        {0,8,2,10}, {12,4,14,6}, {3,11,1,9}, {15,7,13,5}
-    };
+    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
     static unsigned rendered_frames;
+    const uint32_t *snes_frame = NULL;
+    unsigned source_width = 256, source_height = 240;
+    size_t source_pitch = 0;
     unsigned int min_gray = 255, max_gray = 0, dark_pixels = 0;
     int x, y;
+    if (active_system == SYSTEM_NES) { if (!nes) return; }
+    else if (active_system == SYSTEM_SNES) {
+        snes_frame = snes_core_get_frame(&source_width, &source_height, &source_pitch);
+        if (!snes_frame) return;
+    } else return;
+    update_game_viewport((int)source_width, (int)source_height);
     for (y = 0; y < game_h; y++) {
-        int sy = y * 240 / game_h;
+        unsigned sy = (unsigned)((uint64_t)y * source_height / (unsigned)game_h);
         for (x = 0; x < game_w; x++) {
-            uint32_t p = xnes_get_pixel(nes, x * 256 / game_w, sy);
+            unsigned sx = (unsigned)((uint64_t)x * source_width / (unsigned)game_w);
+            uint32_t p;
+            if (active_system == SYSTEM_NES)
+                p = xnes_get_pixel(nes, (int)((uint64_t)x * 256u / (unsigned)game_w),
+                                   (int)((uint64_t)y * 240u / (unsigned)game_h));
+            else p = snes_frame[(size_t)sy * (source_pitch / sizeof(uint32_t)) + sx];
             unsigned int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
             unsigned int gray = (r*30 + g*59 + b*11) / 100;
             unsigned int threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
@@ -379,25 +438,19 @@ static void render_game(int full_refresh) {
         }
     }
     if (rendered_frames < 3) {
-        fprintf(stderr, "NES: rendered frame %u pixels=%dx%d grayscale=%u..%u nonwhite=%u/%u\n",
-                rendered_frames + 1, game_w, game_h, min_gray, max_gray, dark_pixels,
-                (unsigned)(game_w * game_h));
+        fprintf(stderr, "KindleHF: rendered frame %u source=%ux%u viewport=%dx%d grayscale=%u..%u nonwhite=%u/%u\n",
+                rendered_frames + 1, source_width, source_height, game_w, game_h,
+                min_gray, max_gray, dark_pixels, (unsigned)(game_w * game_h));
         fflush(stderr);
     }
     rendered_frames++;
     if (full_refresh) {
         int row;
-        /* Compose the first frame and controls into one full-screen update.
-           Two back-to-back e-ink refreshes at ROM launch could leave the
-           controller area stale until the next touch-triggered redraw. */
-        for (row = 0; row < game_h; row++) {
+        for (row = 0; row < game_h; row++)
             memcpy(screen_buf + (size_t)(game_y + row) * screen_w + game_x,
                    game_buf + (size_t)row * game_w, (size_t)game_w);
-        }
         show_raw(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16);
-    } else {
-        show_raw(game_buf, game_w, game_h, game_x, game_y, WFM_A2);
-    }
+    } else show_raw(game_buf, game_w, game_h, game_x, game_y, WFM_A2);
     if (paused && !menu_open) {
         uint8_t overlay[250 * 84];
         memset(overlay, 255, sizeof(overlay));
@@ -409,37 +462,55 @@ static void render_game(int full_refresh) {
 }
 
 static void release_controller(void) {
-    if (nes) {
+    if (active_system == SYSTEM_SNES) snes_core_set_buttons(0);
+    else if (active_system == SYSTEM_NES && nes) {
         uint8_t current = nes->ctl.joystick.p1.key;
         if (current) xnes_controller_joystick_p1(&nes->ctl, 0, current);
     }
 }
-
-static void set_controller_mask(uint8_t mask) {
-    uint8_t current, down, up;
-    if (!nes) return;
+static void set_controller_mask(uint16_t mask) {
     if (paused) mask = 0;
-    current = nes->ctl.joystick.p1.key;
-    down = (uint8_t)(mask & (uint8_t)~current);
-    up = (uint8_t)(current & (uint8_t)~mask);
-    if (down || up) xnes_controller_joystick_p1(&nes->ctl, down, up);
+    if (active_system == SYSTEM_SNES) snes_core_set_buttons(mask);
+    else if (active_system == SYSTEM_NES && nes) {
+        uint8_t current = nes->ctl.joystick.p1.key, next = (uint8_t)mask;
+        uint8_t down = (uint8_t)(next & (uint8_t)~current);
+        uint8_t up = (uint8_t)(current & (uint8_t)~next);
+        if (down || up) xnes_controller_joystick_p1(&nes->ctl, down, up);
+    }
 }
-
-static uint8_t game_mask_at(int x, int y) {
+static uint16_t game_mask_at(int x, int y) {
     int cx = screen_w * 23 / 100, cy = screen_h * 85 / 100;
     int dx = x - cx, dy = y - cy, radius = screen_w * 16 / 100;
-    uint8_t mask = 0;
+    uint16_t mask = 0;
     if (dx*dx + dy*dy <= radius*radius) {
-        if (dx < -radius/4) mask |= XNES_JOYSTICK_LEFT;
-        if (dx > radius/4) mask |= XNES_JOYSTICK_RIGHT;
-        if (dy < -radius/4) mask |= XNES_JOYSTICK_UP;
-        if (dy > radius/4) mask |= XNES_JOYSTICK_DOWN;
+        if (dx < -radius/4) mask |= active_system == SYSTEM_SNES ? SNES_BUTTON_LEFT : XNES_JOYSTICK_LEFT;
+        if (dx > radius/4) mask |= active_system == SYSTEM_SNES ? SNES_BUTTON_RIGHT : XNES_JOYSTICK_RIGHT;
+        if (dy < -radius/4) mask |= active_system == SYSTEM_SNES ? SNES_BUTTON_UP : XNES_JOYSTICK_UP;
+        if (dy > radius/4) mask |= active_system == SYSTEM_SNES ? SNES_BUTTON_DOWN : XNES_JOYSTICK_DOWN;
     }
-    if (x > screen_w * 68 / 100 && y > screen_h * 72 / 100)
-        mask |= (x < screen_w * 84 / 100) ? XNES_JOYSTICK_A : XNES_JOYSTICK_B;
-    if (x > screen_w*40/100 && x < screen_w*60/100) {
-        if (y > screen_h*76/100 && y < screen_h*83/100) mask |= XNES_JOYSTICK_SELECT;
-        if (y >= screen_h*83/100 && y < screen_h*91/100) mask |= XNES_JOYSTICK_START;
+    if (active_system == SYSTEM_SNES) {
+        int fx = screen_w * 82 / 100, fy = screen_h * 84 / 100;
+        int off = screen_w * 7 / 100, fr = screen_w * 6 / 100;
+        int sy = screen_h * 68 / 100;
+        if (y >= sy && y <= sy + 30) {
+            if (x >= screen_w*65/100 && x <= screen_w*79/100) mask |= SNES_BUTTON_L;
+            if (x >= screen_w*82/100 && x <= screen_w*96/100) mask |= SNES_BUTTON_R;
+        }
+        dx=x-(fx-off); dy=y-fy; if(dx*dx+dy*dy<=fr*fr) mask|=SNES_BUTTON_Y;
+        dx=x-fx; dy=y-(fy-off); if(dx*dx+dy*dy<=fr*fr) mask|=SNES_BUTTON_X;
+        dx=x-fx; dy=y-(fy+off); if(dx*dx+dy*dy<=fr*fr) mask|=SNES_BUTTON_B;
+        dx=x-(fx+off); dy=y-fy; if(dx*dx+dy*dy<=fr*fr) mask|=SNES_BUTTON_A;
+        if (x > screen_w*40/100 && x < screen_w*60/100) {
+            if (y > screen_h*76/100 && y < screen_h*83/100) mask |= SNES_BUTTON_SELECT;
+            if (y >= screen_h*83/100 && y < screen_h*91/100) mask |= SNES_BUTTON_START;
+        }
+    } else {
+        if (x > screen_w*68/100 && y > screen_h*72/100)
+            mask |= (x < screen_w*84/100) ? XNES_JOYSTICK_A : XNES_JOYSTICK_B;
+        if (x > screen_w*40/100 && x < screen_w*60/100) {
+            if (y > screen_h*76/100 && y < screen_h*83/100) mask |= XNES_JOYSTICK_SELECT;
+            if (y >= screen_h*83/100 && y < screen_h*91/100) mask |= XNES_JOYSTICK_START;
+        }
     }
     return mask;
 }
@@ -523,16 +594,21 @@ static int scale_axis(int v, int minv, int maxv, int outmax) {
     return (int)(((long long)(v - minv) * outmax) / (maxv - minv));
 }
 
+static void unload_game_core(void) {
+    if (active_system == SYSTEM_NES && nes) xnes_ctx_free(nes);
+    else if (active_system == SYSTEM_SNES) snes_core_unload();
+    nes = NULL;
+    active_system = SYSTEM_NONE;
+}
 static void exit_game(void) {
     release_controller();
-    if (nes) xnes_ctx_free(nes);
-    nes = NULL;
+    unload_game_core();
     in_game = 0;
     paused = 0;
     menu_open = 0;
     if (touch.fd >= 0) { close(touch.fd); touch.fd = -1; }
     touch.was_active = 0;
-    fprintf(stderr, "NES: game stopped; returning to launcher window\n");
+    fprintf(stderr, "KindleHF: game stopped; returning to launcher window\n");
     fflush(stderr);
     if (gtk_main_level() > 0) gtk_main_quit();
 }
@@ -629,7 +705,7 @@ static void poll_touch(void) {
             touch.points[0].active = ev.value != 0;
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
             int any_active = 0, first_x = 0, first_y = 0;
-            uint8_t combined_mask = 0;
+            uint16_t combined_mask = 0;
             int slot;
             for (slot = 0; slot < touch.slot_count; slot++) {
                 struct TouchPoint *point = &touch.points[slot];
@@ -650,8 +726,8 @@ static void poll_touch(void) {
                 if (in_game && !menu_open) combined_mask |= game_mask_at(x, y);
             }
             if (touch_debug_reports < 32) {
-                fprintf(stderr, "NES: touch report active=%d x=%d y=%d mask=0x%02x previous=%d in_game=%d menu=%d\n",
-                        any_active, first_x, first_y, combined_mask,
+                fprintf(stderr, "KindleHF: touch report active=%d x=%d y=%d mask=0x%04x previous=%d in_game=%d menu=%d\n",
+                        any_active, first_x, first_y, (unsigned)combined_mask,
                         touch.was_active, in_game, menu_open);
                 fflush(stderr);
                 touch_debug_reports++;
@@ -687,25 +763,30 @@ static gboolean game_tick(gpointer user_data) {
     int i;
     uint64_t batch_start, batch_ns = 0, now;
     (void)user_data;
-
-    if (quitting || !in_game || !nes) return FALSE;
-
+    if (quitting || !in_game) return FALSE;
     poll_touch();
-    if (quitting || !in_game || !nes) {
+    if (quitting || !in_game) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
     }
     if (paused) return TRUE;
-
     now = monotonic_ns();
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
     batch_start = now;
-
     for (i = 0; i < DISPLAY_BATCH_FRAMES && in_game && !paused && !quitting; i++) {
-        uint64_t frame_ns = xnes_step_frame(nes);
+        uint64_t frame_ns;
+        if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
+        else if (active_system == SYSTEM_SNES) {
+            if (!snes_core_run_frame()) {
+                fprintf(stderr, "KindleHF: SNES frame execution failed\n");
+                fflush(stderr);
+                exit_game();
+                return FALSE;
+            }
+            frame_ns = snes_core_frame_time_ns();
+        } else return FALSE;
         if (frame_ns == 0 || frame_ns > 50000000ULL) {
-            fprintf(stderr, "NES: suspicious frame duration=%llu ns\n",
-                    (unsigned long long)frame_ns);
+            fprintf(stderr, "KindleHF: suspicious frame duration=%llu ns\n", (unsigned long long)frame_ns);
             fflush(stderr);
             if (frame_ns == 0) frame_ns = 16666667ULL;
             if (frame_ns > 50000000ULL) frame_ns = 50000000ULL;
@@ -713,13 +794,10 @@ static gboolean game_tick(gpointer user_data) {
         batch_ns += frame_ns;
         poll_touch();
     }
-
-    if (in_game && nes && !paused && !quitting) render_game(0);
-
+    if (in_game && !paused && !quitting) render_game(0);
     now = monotonic_ns();
     if (batch_ns == 0) batch_ns = 116666667ULL;
     next_game_update_ns = batch_start + batch_ns;
-    /* Never accumulate an unbounded catch-up backlog on a slow e-ink device. */
     if (next_game_update_ns < now) next_game_update_ns = now;
     return in_game && !quitting;
 }
@@ -733,22 +811,18 @@ static gboolean begin_game_display(gpointer user_data) {
     int i;
     uint64_t initial_batch_ns = 0;
     (void)user_data;
-    if (!in_game || !nes || quitting) {
+    if (!in_game || quitting) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
     }
-
-    /*
-     * Advance the PPU before sampling its front buffer. The old startup path
-     * rendered before the first xnes_step_frame(), so the first framebuffer
-     * image was the core's power-on blank frame (all pixels palette entry 0).
-     */
     for (i = 0; i < DISPLAY_BATCH_FRAMES; i++) {
-        uint64_t frame_ns = xnes_step_frame(nes);
+        uint64_t frame_ns = 0;
+        if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
+        else if (active_system == SYSTEM_SNES && snes_core_run_frame()) frame_ns = snes_core_frame_time_ns();
+        else break;
         if (frame_ns > 0) initial_batch_ns += frame_ns;
     }
     if (initial_batch_ns == 0) initial_batch_ns = 116666667ULL;
-
     draw_game_ui();
     {
         int x, y;
@@ -756,14 +830,14 @@ static gboolean begin_game_display(gpointer user_data) {
         for (y = screen_h * 70 / 100; y < screen_h; y++)
             for (x = 0; x < screen_w; x++)
                 if (screen_buf[(size_t)y * screen_w + x] < 128) dark++;
-        fprintf(stderr, "NES: initial controller buffer verified dark_pixels=%lu region_y=%d..%d\n",
+        fprintf(stderr, "KindleHF: initial controller buffer verified dark_pixels=%lu region_y=%d..%d\n",
                 dark, screen_h * 70 / 100, screen_h - 1);
     }
-    fprintf(stderr, "NES: initial UI composed inside GTK main loop\n");
+    fprintf(stderr, "KindleHF: initial UI composed inside GTK main loop\n");
     fflush(stderr);
     render_game(1);
     next_game_update_ns = monotonic_ns() + initial_batch_ns;
-    fprintf(stderr, "NES: initial full-screen game/controller refresh submitted; starting emulation timer\n");
+    fprintf(stderr, "KindleHF: initial full-screen game/controller refresh submitted; starting emulation timer\n");
     fflush(stderr);
     g_timeout_add(2, game_tick, NULL);
     return FALSE;
@@ -804,7 +878,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
                                     GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
                                     "Audio is disabled. Touch controls are shown on the game screen. Use MENU for Resume, Back to Library, or Quit Emulator.");
-    gtk_window_set_title(GTK_WINDOW(dialog), "NES Options");
+    gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
 }
@@ -818,8 +892,8 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
     GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("NES Emulator\n\nTap Open Game to choose a .nes ROM.");
-    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:nes_PC:N");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\n\\nTap Open Game to choose a .nes or SNES ROM.");
+    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
     gtk_container_set_border_width(GTK_CONTAINER(vbox), 10);
@@ -945,15 +1019,8 @@ int main(int argc, char **argv) {
     /* Reserve a clean top toolbar and a separate bottom controller zone.
        The old fallback moved the game to y=30, causing it to overwrite the
        lower half of BACK/MENU/PAUSE on a 600x800 Kindle screen. */
-    game_y = 60;
-    game_h = screen_h - 270;
-    game_w = game_h * 256 / 240;
-    if (game_w > screen_w - 24) {
-        game_w = screen_w - 24;
-        game_h = game_w * 240 / 256;
-    }
-    game_x = (screen_w - game_w) / 2;
-    game_buf = (uint8_t *)malloc((size_t)game_w * game_h);
+    update_game_viewport(256, 240);
+    game_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
     if (!game_buf) { free(screen_buf); munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
 
     main_window = create_main_window();
@@ -984,7 +1051,7 @@ int main(int argc, char **argv) {
                         rom_error[0] ? rom_error : "unknown error");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
-                                        rom_error[0] ? rom_error : "Unable to load this NES ROM.");
+                                        rom_error[0] ? rom_error : "Unable to load this ROM.");
                 free(rom_path);
                 continue;
             }
@@ -992,10 +1059,9 @@ int main(int argc, char **argv) {
             fflush(stderr);
             free(rom_path);
             if (open_touch_device() < 0) {
-                if (nes) xnes_ctx_free(nes);
-                nes = NULL;
+                unload_game_core();
                 in_game = 0;
-                fprintf(stderr, "NES: touchscreen discovery failed; game launch cancelled\n");
+                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\\n");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
                                         "Touch input was not found. The game cannot start.");
@@ -1012,7 +1078,7 @@ int main(int argc, char **argv) {
     }
 
     release_controller();
-    if (nes) xnes_ctx_free(nes);
+    unload_game_core();
     if (touch.fd >= 0) close(touch.fd);
     if (main_window) gtk_widget_destroy(main_window);
     fbink_cls(fbfd, &fb_cfg, NULL, false);
