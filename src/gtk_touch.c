@@ -23,12 +23,13 @@ typedef struct {
     gint depth;
 } ChildWalk;
 
+static void find_target(GtkWidget *widget, HitTest *hit, gint depth);
+
 static void hit_test_child(GtkWidget *child, gpointer user_data) {
     ChildWalk *walk = (ChildWalk *)user_data;
-    hit_test_widget(child, walk->hit, walk->depth);
+    find_target(child, walk->hit, walk->depth);
 }
 
-/* Re-implemented recursion with an explicit depth counter. */
 static void find_target(GtkWidget *widget, HitTest *hit, gint depth) {
     GtkAllocation allocation;
     gint x, y;
