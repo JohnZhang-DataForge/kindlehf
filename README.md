@@ -59,7 +59,7 @@ The frontend advances the active core in bounded GLib timer callbacks while keep
 ## Current limitations
 
 - Bluetooth pairing is managed by Kindle Settings; the emulator does not provide device scanning or pairing. Physical-device audio testing is still required for each firmware/model combination.
-- Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated on a Kindle.
+- Three persistent save-state slots are available per ROM from the in-game MENU. Save files are stored in `/mnt/us/nes/saves/` and are checked against the ROM checksum. Battery-backed SRAM persistence is a separate feature.
 - SNES core options are left at upstream defaults; the current frontend does not expose the Snes9x option menu.
 - Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is required to confirm event-node selection and touch calibration.
 - The e-ink display is updated in batches; emulation cadence and display refresh cadence are separate.
