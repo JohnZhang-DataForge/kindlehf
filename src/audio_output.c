@@ -23,7 +23,6 @@
 #define GST_STATE_NULL 1
 #define GST_STATE_PLAYING 4
 #define GST_STATE_CHANGE_FAILURE 0
-#define GST_CLOCK_TIME_NONE UINT64_MAX
 
 typedef void (*fn_gst_init)(int *, char ***);
 typedef void *(*fn_gst_parse_launch)(const char *, void **);
@@ -114,6 +113,7 @@ static int bind_gstreamer(const char *library, int version) {
     LOAD_GST(gst_bus_poll_fn, "gst_bus_poll");
     LOAD_GST(gst_message_unref_fn, "gst_message_unref");
     LOAD_GST(gst_object_unref_fn, "gst_object_unref");
+    *(void **)(&gst_message_parse_error_fn) = dlsym(g_gst_handle, "gst_message_parse_error");
     g_gst_version = version;
 
     g_glib_handle = dlopen("libglib-2.0.so.0", RTLD_NOW | RTLD_GLOBAL);
