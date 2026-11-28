@@ -66,6 +66,7 @@ struct Touch {
     int fd, x_code, y_code, x_min, x_max, y_min, y_max;
     int tracking_code, slot_code, slot_min, slot_count, current_slot;
     int is_multitouch, was_active, swap_axes, mirror_x, mirror_y;
+    int last_x, last_y;
     struct TouchPoint points[MAX_TOUCH_POINTS];
 };
 static struct Touch touch = { .fd = -1, .tracking_code = -1, .slot_code = -1 };
