@@ -211,7 +211,7 @@ void nes_gtk_touch_feed(NesGtkTouch *touch, int phase, int screen_x, int screen_
     gint root_width, root_height;
     gint root_x, root_y, origin_x = 0, origin_y = 0;
     GtkWidget *toplevel, *target;
-    gint local_x, local_y;
+    gint local_x = 0, local_y = 0;
 
     if (!touch || framebuffer_width <= 0 || framebuffer_height <= 0) return;
     screen = gdk_screen_get_default();
