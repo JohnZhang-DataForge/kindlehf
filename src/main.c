@@ -41,8 +41,18 @@ static char root_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static char current_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static struct xnes_ctx_t *nes;
 static GtkWidget *main_window;
+static GtkWidget *main_notebook;
+static GtkWidget *options_toggle_button;
 static int picker_requested;
 static int in_game, paused, menu_open;
+
+/* Persistent launcher and e-ink display settings, stored on USB storage. */
+static int launcher_fullscreen = 1;
+static int brightness_level = 50;
+static int contrast_level = 50;
+static int max_display_fps = 8;
+static int dark_mode = 0;
+static const char *settings_path = "/mnt/us/nes/config.ini";
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
@@ -58,6 +68,99 @@ struct Touch {
     struct TouchPoint points[MAX_TOUCH_POINTS];
 };
 static struct Touch touch = { .fd = -1, .tracking_code = -1, .slot_code = -1 };
+
+static int clamp_setting(int value, int minimum, int maximum) {
+    if (value < minimum) return minimum;
+    if (value > maximum) return maximum;
+    return value;
+}
+
+static int frames_per_refresh(void) {
+    int frames = (60 + max_display_fps / 2) / max_display_fps;
+    return clamp_setting(frames, 1, 60);
+}
+
+static void load_settings(void) {
+    FILE *file = fopen(settings_path, "r");
+    char line[160], key[64];
+    int value;
+
+    if (!file) {
+        fprintf(stderr, "NES: no settings file; using defaults\n");
+        return;
+    }
+
+    while (fgets(line, sizeof(line), file)) {
+        if (sscanf(line, " %63[^=]=%d", key, &value) != 2) continue;
+        if (strcmp(key, "fullscreen") == 0)
+            launcher_fullscreen = clamp_setting(value, 0, 1);
+        else if (strcmp(key, "brightness") == 0)
+            brightness_level = clamp_setting(value, 0, 100);
+        else if (strcmp(key, "contrast") == 0)
+            contrast_level = clamp_setting(value, 0, 100);
+        else if (strcmp(key, "max_display_fps") == 0)
+            max_display_fps = clamp_setting(value, 4, 20);
+        else if (strcmp(key, "dark_mode") == 0)
+            dark_mode = clamp_setting(value, 0, 1);
+    }
+    fclose(file);
+    fprintf(stderr, "NES: settings loaded fullscreen=%d brightness=%d contrast=%d max_display_fps=%d dark_mode=%d\n",
+            launcher_fullscreen, brightness_level, contrast_level, max_display_fps, dark_mode);
+    fflush(stderr);
+}
+
+static void save_settings(void) {
+    char temporary_path[256];
+    FILE *file;
+
+    if (snprintf(temporary_path, sizeof(temporary_path), "%s.tmp", settings_path) >=
+        (int)sizeof(temporary_path)) return;
+    file = fopen(temporary_path, "w");
+    if (!file) {
+        fprintf(stderr, "NES: cannot write settings: %s\n", strerror(errno));
+        fflush(stderr);
+        return;
+    }
+    fprintf(file,
+            "# Kindle NES launcher settings\n"
+            "fullscreen=%d\n"
+            "brightness=%d\n"
+            "contrast=%d\n"
+            "max_display_fps=%d\n"
+            "dark_mode=%d\n",
+            launcher_fullscreen, brightness_level, contrast_level,
+            max_display_fps, dark_mode);
+    if (fclose(file) != 0 || rename(temporary_path, settings_path) != 0) {
+        fprintf(stderr, "NES: cannot commit settings file: %s\n", strerror(errno));
+        unlink(temporary_path);
+        fflush(stderr);
+    }
+}
+
+static void apply_theme_recursive(GtkWidget *widget, gboolean dark);
+
+static void apply_theme_child(GtkWidget *child, gpointer user_data) {
+    apply_theme_recursive(child, GPOINTER_TO_INT(user_data) ? TRUE : FALSE);
+}
+
+static void apply_theme_recursive(GtkWidget *widget, gboolean dark) {
+    GdkColor background, foreground, active_background, active_foreground;
+    gdk_color_parse(dark ? "#000000" : "#FFFFFF", &background);
+    gdk_color_parse(dark ? "#FFFFFF" : "#000000", &foreground);
+    gdk_color_parse(dark ? "#FFFFFF" : "#000000", &active_background);
+    gdk_color_parse(dark ? "#000000" : "#FFFFFF", &active_foreground);
+
+    gtk_widget_modify_bg(widget, GTK_STATE_NORMAL, &background);
+    gtk_widget_modify_bg(widget, GTK_STATE_PRELIGHT, &background);
+    gtk_widget_modify_bg(widget, GTK_STATE_ACTIVE, &active_background);
+    gtk_widget_modify_fg(widget, GTK_STATE_NORMAL, &foreground);
+    gtk_widget_modify_fg(widget, GTK_STATE_PRELIGHT, &foreground);
+    gtk_widget_modify_fg(widget, GTK_STATE_ACTIVE, &active_foreground);
+
+    if (GTK_IS_CONTAINER(widget))
+        gtk_container_foreach(GTK_CONTAINER(widget), apply_theme_child,
+                              GINT_TO_POINTER(dark ? 1 : 0));
+}
 
 static const uint8_t font5x7[36][5] = {
     {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36},
@@ -371,7 +474,13 @@ static void render_game(int full_refresh) {
             uint32_t p = xnes_get_pixel(nes, x * 256 / game_w, sy);
             unsigned int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
             unsigned int gray = (r*30 + g*59 + b*11) / 100;
-            unsigned int threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
+            int adjusted = (((int)gray - 128) * contrast_level) / 50 + 128
+                         + ((brightness_level - 50) * 255) / 100;
+            unsigned int threshold;
+            if (adjusted < 0) adjusted = 0;
+            if (adjusted > 255) adjusted = 255;
+            gray = (unsigned int)adjusted;
+            threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
             if (gray < min_gray) min_gray = gray;
             if (gray > max_gray) max_gray = gray;
             if (gray < 240) dark_pixels++;
@@ -701,7 +810,7 @@ static gboolean game_tick(gpointer user_data) {
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
     batch_start = now;
 
-    for (i = 0; i < DISPLAY_BATCH_FRAMES && in_game && !paused && !quitting; i++) {
+    for (i = 0; i < frames_per_refresh() && in_game && !paused && !quitting; i++) {
         uint64_t frame_ns = xnes_step_frame(nes);
         if (frame_ns == 0 || frame_ns > 50000000ULL) {
             fprintf(stderr, "NES: suspicious frame duration=%llu ns\n",
@@ -743,7 +852,7 @@ static gboolean begin_game_display(gpointer user_data) {
      * rendered before the first xnes_step_frame(), so the first framebuffer
      * image was the core's power-on blank frame (all pixels palette entry 0).
      */
-    for (i = 0; i < DISPLAY_BATCH_FRAMES; i++) {
+    for (i = 0; i < frames_per_refresh(); i++) {
         uint64_t frame_ns = xnes_step_frame(nes);
         if (frame_ns > 0) initial_batch_ns += frame_ns;
     }
@@ -792,67 +901,74 @@ static gboolean on_main_window_delete(GtkWidget *widget, GdkEvent *event, gpoint
     return TRUE;
 }
 
-static int launcher_fullscreen = 1;
-
-static void on_fullscreen_clicked(GtkButton *button, gpointer user_data) {
+static void on_fullscreen_toggled(GtkToggleButton *button, gpointer user_data) {
     GtkWindow *window = GTK_WINDOW(user_data);
-    gboolean fullscreen = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(button));
+    launcher_fullscreen = gtk_toggle_button_get_active(button) ? 1 : 0;
 
-    launcher_fullscreen = fullscreen ? 1 : 0;
-    if (fullscreen) {
+    if (launcher_fullscreen) {
         fprintf(stderr, "NES: launcher action=fullscreen enabled (window-manager geometry)\n");
-        /*
-         * Let Kindle's window manager choose the usable fullscreen geometry.
-         * Do not force framebuffer dimensions, remove decorations manually, or
-         * move the X11 window: the framebuffer can include areas reserved for
-         * Kindle's system UI, which causes cropped launcher content.
-         */
+        /* Let Kindle's window manager select the usable area. Never resize to
+         * the raw framebuffer: it may include areas reserved for Kindle UI. */
         gtk_window_fullscreen(window);
-        gtk_button_set_label(button, "Exit Fullscreen");
+        gtk_button_set_label(GTK_BUTTON(button), "Exit Fullscreen");
     } else {
-        fprintf(stderr, "NES: launcher action=fullscreen disabled; restoring windowed mode\n");
+        fprintf(stderr, "NES: launcher action=fullscreen disabled\n");
         gtk_window_unfullscreen(window);
-        gtk_button_set_label(button, "Fullscreen");
+        gtk_button_set_label(GTK_BUTTON(button), "Fullscreen");
     }
-
-    gtk_window_present(window);
+    save_settings();
     fflush(stderr);
 }
 
-static void on_options_clicked(GtkButton *button, gpointer user_data) {
-    GtkWidget *dialog;
-    gint response;
-    (void)button;
-
-    fprintf(stderr, "NES: launcher action=open-options\n");
+static void on_options_toggled(GtkToggleButton *button, gpointer user_data) {
+    GtkNotebook *notebook = GTK_NOTEBOOK(user_data);
+    gboolean show_options = gtk_toggle_button_get_active(button);
+    gtk_notebook_set_current_page(notebook, show_options ? 1 : 0);
+    gtk_button_set_label(GTK_BUTTON(button), show_options ? "Back" : "Options");
+    fprintf(stderr, "NES: launcher action=%s-options\n",
+            show_options ? "open" : "close");
     fflush(stderr);
+}
 
-    dialog = gtk_message_dialog_new(GTK_WINDOW(user_data),
-                                    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                    GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
-                                    "Display: Fullscreen is enabled at launch. Use Exit Fullscreen to return to windowed mode.\n\n"
-                                    "Kindle system toolbar: Swipe down from the top edge to reveal Kindle's system UI while fullscreen.\n\n"
-                                    "Audio: Disabled in this version.\n\n"
-                                    "Controls: Touchscreen controls are shown while a game is running. "
-                                    "Tap MENU for Resume, Back to Library, or Quit Emulator.\n\n"
-                                    "ROM library: Browse .nes files anywhere under /mnt/us.");
-    gtk_window_set_title(GTK_WINDOW(dialog), "NES Options");
-    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
-    gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
+static void on_display_setting_changed(GtkRange *range, gpointer user_data) {
+    int setting = GPOINTER_TO_INT(user_data);
+    int value = (int)(gtk_range_get_value(range) + 0.5);
 
-    /*
-     * Run a modal dialog and explicitly present it above the launcher. This
-     * avoids a non-modal information window being created behind a fullscreen
-     * parent on Kindle's lightweight window manager.
-     */
-    gtk_widget_show_all(dialog);
-    gtk_window_present(GTK_WINDOW(dialog));
-    response = gtk_dialog_run(GTK_DIALOG(dialog));
-    (void)response;
-    gtk_widget_destroy(dialog);
+    switch (setting) {
+        case 1: brightness_level = clamp_setting(value, 0, 100); break;
+        case 2: contrast_level = clamp_setting(value, 0, 100); break;
+        case 3: max_display_fps = clamp_setting(value, 4, 20); break;
+        default: return;
+    }
+    save_settings();
+}
 
-    fprintf(stderr, "NES: launcher action=close-options\n");
-    fflush(stderr);
+static void on_dark_mode_toggled(GtkToggleButton *button, gpointer user_data) {
+    dark_mode = gtk_toggle_button_get_active(button) ? 1 : 0;
+    if (main_window)
+        apply_theme_recursive(main_window, dark_mode ? TRUE : FALSE);
+    save_settings();
+    (void)user_data;
+}
+
+static GtkWidget *create_setting_scale(const char *label_text, int minimum,
+                                       int maximum, int value, int setting_id) {
+    GtkWidget *row = gtk_hbox_new(FALSE, 8);
+    GtkWidget *label = gtk_label_new(label_text);
+    GtkWidget *scale = gtk_hscale_new_with_range(minimum, maximum, 1);
+
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0f, 0.5f);
+    gtk_widget_set_size_request(label, 125, -1);
+    gtk_scale_set_digits(GTK_SCALE(scale), 0);
+    gtk_scale_set_draw_value(GTK_SCALE(scale), TRUE);
+    gtk_scale_set_value_pos(GTK_SCALE(scale), GTK_POS_RIGHT);
+    gtk_range_set_value(GTK_RANGE(scale), value);
+    gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), scale, TRUE, TRUE, 0);
+    g_signal_connect(scale, "value-changed",
+                     G_CALLBACK(on_display_setting_changed),
+                     GINT_TO_POINTER(setting_id));
+    return row;
 }
 
 static GtkWidget *create_main_window(void) {
@@ -860,11 +976,30 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *vbox = gtk_vbox_new(FALSE, 8);
     GtkWidget *toolbar = gtk_hbutton_box_new();
     GtkWidget *open_button = gtk_button_new_with_label("Open Game");
-    GtkWidget *options_button = gtk_button_new_with_label("Options");
-    GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Exit Fullscreen");
+    GtkWidget *options_button = gtk_toggle_button_new_with_label("Options");
+    GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label(
+        launcher_fullscreen ? "Exit Fullscreen" : "Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
-    GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("NES Emulator\n\nTap Open Game to choose a .nes ROM.");
+    GtkWidget *notebook = gtk_notebook_new();
+    GtkWidget *home_page = gtk_vbox_new(FALSE, 8);
+    GtkWidget *welcome = gtk_label_new(
+        "NES Emulator\n\nTap Open Game to choose a .nes ROM.");
+    GtkWidget *options_scroll = gtk_scrolled_window_new(NULL, NULL);
+    GtkWidget *settings_page = gtk_vbox_new(FALSE, 12);
+    GtkWidget *settings_title = gtk_label_new("DISPLAY & EMULATOR SETTINGS");
+    GtkWidget *settings_hint = gtk_label_new(
+        "Changes are saved automatically to /mnt/us/nes/config.ini.");
+    GtkWidget *dark_toggle = gtk_check_button_new_with_label("Dark launcher theme");
+    GtkWidget *audio_toggle = gtk_check_button_new_with_label(
+        "Audio output (not available in this build)");
+    GtkWidget *render_info = gtk_label_new(
+        "Rendering: direct FBInk framebuffer output (fixed for this Kindle build).");
+    GtkWidget *system_ui_info = gtk_label_new(
+        "Kindle system toolbar: swipe down from the top edge while fullscreen.");
+    GtkWidget *save_info = gtk_label_new(
+        "Save states and battery-backed saves are not implemented yet.");
+    GtkWidget *brightness_row, *contrast_row, *fps_row;
+
     gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:nes_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
@@ -876,18 +1011,66 @@ static GtkWidget *create_main_window(void) {
     gtk_box_pack_start(GTK_BOX(toolbar), fullscreen_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), quit_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(vbox), toolbar, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(vbox), spacer, FALSE, FALSE, 8);
+
     gtk_label_set_justify(GTK_LABEL(welcome), GTK_JUSTIFY_CENTER);
     gtk_misc_set_alignment(GTK_MISC(welcome), 0.5f, 0.5f);
-    gtk_box_pack_start(GTK_BOX(vbox), welcome, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(home_page), welcome, TRUE, TRUE, 0);
+
+    gtk_notebook_set_show_tabs(GTK_NOTEBOOK(notebook), FALSE);
+    gtk_notebook_set_show_border(GTK_NOTEBOOK(notebook), FALSE);
+    gtk_notebook_append_page(GTK_NOTEBOOK(notebook), home_page, NULL);
+
+    gtk_label_set_justify(GTK_LABEL(settings_title), GTK_JUSTIFY_CENTER);
+    gtk_label_set_justify(GTK_LABEL(settings_hint), GTK_JUSTIFY_CENTER);
+    gtk_label_set_line_wrap(GTK_LABEL(settings_hint), TRUE);
+    gtk_label_set_line_wrap(GTK_LABEL(render_info), TRUE);
+    gtk_label_set_line_wrap(GTK_LABEL(system_ui_info), TRUE);
+    gtk_label_set_line_wrap(GTK_LABEL(save_info), TRUE);
+    gtk_box_pack_start(GTK_BOX(settings_page), settings_title, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), settings_hint, FALSE, FALSE, 4);
+
+    brightness_row = create_setting_scale("Brightness", 0, 100,
+                                          brightness_level, 1);
+    contrast_row = create_setting_scale("Contrast", 0, 100,
+                                        contrast_level, 2);
+    fps_row = create_setting_scale("Max display FPS", 4, 20,
+                                   max_display_fps, 3);
+    gtk_box_pack_start(GTK_BOX(settings_page), brightness_row, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), contrast_row, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), fps_row, FALSE, FALSE, 4);
+
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(dark_toggle),
+                                 dark_mode ? TRUE : FALSE);
+    gtk_box_pack_start(GTK_BOX(settings_page), dark_toggle, FALSE, FALSE, 4);
+    gtk_widget_set_sensitive(audio_toggle, FALSE);
+    gtk_box_pack_start(GTK_BOX(settings_page), audio_toggle, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), render_info, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), system_ui_info, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(settings_page), save_info, FALSE, FALSE, 4);
+
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(options_scroll),
+                                   GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_add_with_viewport(GTK_SCROLLED_WINDOW(options_scroll),
+                                          settings_page);
+    gtk_notebook_append_page(GTK_NOTEBOOK(notebook), options_scroll, NULL);
+    gtk_box_pack_start(GTK_BOX(vbox), notebook, TRUE, TRUE, 0);
     gtk_container_add(GTK_CONTAINER(window), vbox);
+
+    main_notebook = notebook;
+    options_toggle_button = options_button;
+
     g_signal_connect(open_button, "clicked", G_CALLBACK(on_open_game_clicked), NULL);
-    g_signal_connect(options_button, "clicked", G_CALLBACK(on_options_clicked), window);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fullscreen_button), TRUE);
-    gtk_button_set_label(GTK_BUTTON(fullscreen_button), "Exit Fullscreen");
-    g_signal_connect(fullscreen_button, "clicked", G_CALLBACK(on_fullscreen_clicked), window);
+    g_signal_connect(options_button, "toggled", G_CALLBACK(on_options_toggled), notebook);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fullscreen_button),
+                                 launcher_fullscreen ? TRUE : FALSE);
+    g_signal_connect(fullscreen_button, "toggled",
+                     G_CALLBACK(on_fullscreen_toggled), window);
+    g_signal_connect(dark_toggle, "toggled",
+                     G_CALLBACK(on_dark_mode_toggled), NULL);
     g_signal_connect(quit_button, "clicked", G_CALLBACK(on_quit_clicked), NULL);
     g_signal_connect(window, "delete-event", G_CALLBACK(on_main_window_delete), NULL);
+
+    apply_theme_recursive(window, dark_mode ? TRUE : FALSE);
     return window;
 }
 
@@ -919,6 +1102,7 @@ int main(int argc, char **argv) {
     if (snprintf(current_dir, sizeof(current_dir), "%s", resolved_start) >= (int)sizeof(current_dir)) return 2;
     mkdir("/mnt/us/nes", 0755);
     mkdir("/mnt/us/nes/saves", 0755);
+    load_settings();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -1013,6 +1197,10 @@ int main(int argc, char **argv) {
             char *rom_path;
             char rom_error[256];
             picker_requested = 0;
+            if (options_toggle_button)
+                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(options_toggle_button), FALSE);
+            if (main_notebook)
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), 0);
             gtk_widget_show_all(main_window);
             if (launcher_fullscreen)
                 gtk_window_fullscreen(GTK_WINDOW(main_window));
