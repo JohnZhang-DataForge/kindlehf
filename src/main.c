@@ -528,11 +528,16 @@ static void draw_game_menu(void) {
 
     fill_rect(panel, pw, ph, 24, y_save, bw, bh, 230);
     rect(panel, pw, ph, 24, y_save, bw, bh, 0);
-    center_text(panel, pw, ph, y_save + bh/2 - 7, "SAVE STATE SLOT", 2, 0);
+    {
+        char save_label[40], load_label[40];
+        snprintf(save_label, sizeof(save_label), "SAVE STATE SLOT %u", current_save_slot);
+        snprintf(load_label, sizeof(load_label), "LOAD STATE SLOT %u", current_save_slot);
+        center_text(panel, pw, ph, y_save + bh/2 - 7, save_label, 2, 0);
 
-    fill_rect(panel, pw, ph, 24, y_load, bw, bh, 230);
-    rect(panel, pw, ph, 24, y_load, bw, bh, 0);
-    center_text(panel, pw, ph, y_load + bh/2 - 7, "LOAD STATE SLOT", 2, 0);
+        fill_rect(panel, pw, ph, 24, y_load, bw, bh, 230);
+        rect(panel, pw, ph, 24, y_load, bw, bh, 0);
+        center_text(panel, pw, ph, y_load + bh/2 - 7, load_label, 2, 0);
+    }
 
     fill_rect(panel, pw, ph, 24, y_slot, bw, bh, 230);
     rect(panel, pw, ph, 24, y_slot, bw, bh, 0);
