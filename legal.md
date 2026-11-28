@@ -1,6 +1,6 @@
 # Legal and Copyright Notice
 
-_Last reviewed: 2026-11-27_
+_Last reviewed: 2026-11-28_
 
 This repository contains an independent, open-source emulator frontend and related build scripts, compatibility code, and tests. It is not an official product of, sponsored by, or affiliated with Nintendo, Amazon, or any Kindle device manufacturer.
 
@@ -14,20 +14,23 @@ Users are responsible for ensuring that any ROM, BIOS, image, firmware, or other
 
 ## Trademarks and affiliation
 
-“Nintendo,” “Nintendo Entertainment System,” “NES,” and related game, console, and character names and marks belong to their respective owners. “Kindle” and “Amazon” are trademarks of Amazon.com, Inc. These names are used only to identify compatibility and supported target hardware. Their use does not imply endorsement, sponsorship, or affiliation.
+“Nintendo,” “Nintendo Entertainment System,” “Super Nintendo Entertainment System,” “NES,” “SNES,” and related game, console, and character names and marks belong to their respective owners. “Kindle” and “Amazon” are trademarks of Amazon.com, Inc. These names are used only to identify compatibility and supported target hardware. Their use does not imply endorsement, sponsorship, or affiliation.
 
 ## Open-source components and licenses
 
-The project includes or references third-party open-source components. Their applicable license terms remain in force:
+The project includes or references third-party components. Their applicable license terms remain in force:
 
 | Component | License / notice |
 | --- | --- |
-| Project frontend and ROM picker | GPL-3.0-or-later; see [COPYING](COPYING) and [LICENSE-NOTES.txt](LICENSE-NOTES.txt) |
+| Project frontend, ROM picker, and libretro bridge | GPL-3.0-or-later; see [COPYING](COPYING) and [LICENSE-NOTES.txt](LICENSE-NOTES.txt) |
 | FBInk | GPL-3.0-or-later; see [COPYING](COPYING) and [LICENSE-NOTES.txt](LICENSE-NOTES.txt) |
 | libxnes | MIT; see [THIRD_PARTY_LICENSES/libxnes-MIT.txt](THIRD_PARTY_LICENSES/libxnes-MIT.txt) |
+| Snes9x libretro core | Separate upstream non-commercial/personal-use license; see [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt) |
 | Gambatte-K2 file-picker interface reference | GPL-3.0; see [LICENSE-NOTES.txt](LICENSE-NOTES.txt) |
 
-Third-party components are provided under their respective licenses, not relicensed by this notice. Where a source archive or binary package includes a third-party component, the corresponding license and notice requirements apply. Consult the relevant upstream project for the authoritative license and any additional notices.
+The Snes9x core is built as a separate optional shared library and loaded at runtime. It is not statically linked into the frontend, and its source and binary remain subject to the upstream Snes9x license rather than the project's GPL-3.0-or-later license. The Snes9x license restricts use and distribution to non-commercial purposes unless permission is obtained from the copyright holders. This project does not grant commercial rights to Snes9x.
+
+Third-party components are provided under their respective licenses, not relicensed by this notice. The source archive preserves the pinned upstream sources and their license notices. Some Snes9x components have additional license notices; consult the corresponding upstream files included in the source archive.
 
 The Kindle firmware libraries used at runtime are supplied by the device firmware and are dynamically linked rather than bundled in this repository's installation package. Toolchains, SDKs, firmware images, and other materials retrieved by build scripts remain subject to their respective providers' terms.
 

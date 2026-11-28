@@ -877,7 +877,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
                                     GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
                                     "Audio is disabled. Touch controls are shown on the game screen. Use MENU for Resume, Back to Library, or Quit Emulator.");
-    gtk_window_set_title(GTK_WINDOW(dialog), "NES Options");
+    gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
 }
@@ -891,8 +891,8 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
     GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("NES Emulator\n\nTap Open Game to choose a .nes ROM.");
-    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:nes_PC:N");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\n\\nTap Open Game to choose a .nes or SNES ROM.");
+    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
     gtk_container_set_border_width(GTK_CONTAINER(vbox), 10);
@@ -1050,7 +1050,7 @@ int main(int argc, char **argv) {
                         rom_error[0] ? rom_error : "unknown error");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
-                                        rom_error[0] ? rom_error : "Unable to load this NES ROM.");
+                                        rom_error[0] ? rom_error : "Unable to load this ROM.");
                 free(rom_path);
                 continue;
             }
@@ -1058,10 +1058,9 @@ int main(int argc, char **argv) {
             fflush(stderr);
             free(rom_path);
             if (open_touch_device() < 0) {
-                if (nes) xnes_ctx_free(nes);
-                nes = NULL;
+                unload_game_core();
                 in_game = 0;
-                fprintf(stderr, "NES: touchscreen discovery failed; game launch cancelled\n");
+                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\\n");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
                                         "Touch input was not found. The game cannot start.");

@@ -71,124 +71,98 @@ jobs:
 
       - name: Assemble installation and source archives
         run: |
-          printf 'libxnes=45cab8022732542d0a8c6eddd4fb26c393744afe\\nFBInk=bab62e96716ef978dab52048eb4d1c79a8eecfa7\\nKindleSDK=b4a6c99d718a7cf74935f36105c62491b4336a61\\n' > vendor/UPSTREAM_VERSIONS.txt
+          printf 'libxnes=45cab8022732542d0a8c6eddd4fb26c393744afe\\nSnes9x=1bcc369e89f08243e0a462882fb1f3e42e51de3a\\nFBInk=bab62e96716ef978dab52048eb4d1c79a8eecfa7\\nKindleSDK=b4a6c99d718a7cf74935f36105c62491b4336a61\\n' > vendor/UPSTREAM_VERSIONS.txt
           tar --exclude-vcs --exclude='./build' --exclude='./dist' \
-            -czf dist/Kindle-NES-Source.tar.gz .
+            -czf dist/KindleHF-Source.tar.gz .
           PKG="$PWD/dist/package"
           mkdir -p "$PKG/documents" "$PKG/nes/bin" "$PKG/nes/saves" "$PKG/THIRD_PARTY_LICENSES"
           install -m 0755 "documents/NES Emulator.sh" "$PKG/documents/NES Emulator.sh"
           install -m 0755 dist/nes "$PKG/nes/bin/nes"
+          install -m 0644 dist/snes9x_libretro.so "$PKG/nes/bin/snes9x_libretro.so"
           cp README-INSTALL.txt "$PKG/README-INSTALL.txt"
           cp legal.md "$PKG/legal.md"
           cp COPYING LICENSE-NOTES.txt "$PKG/"
           cp THIRD_PARTY_LICENSES/libxnes-MIT.txt "$PKG/THIRD_PARTY_LICENSES/"
+          cp THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt "$PKG/THIRD_PARTY_LICENSES/"
           cp nes/saves/README.txt "$PKG/nes/saves/README.txt"
-          cp dist/Kindle-NES-Source.tar.gz "$PKG/Kindle-NES-Source.tar.gz"
-          (cd "$PKG" && zip -qr ../Kindle-NES-Install.zip .)
-          (cd dist && sha256sum Kindle-NES-Install.zip Kindle-NES-Source.tar.gz nes > SHA256SUMS)
-          ls -lh dist/Kindle-NES-Install.zip dist/Kindle-NES-Source.tar.gz dist/nes
+          cp dist/KindleHF-Source.tar.gz "$PKG/KindleHF-Source.tar.gz"
+          (cd "$PKG" && zip -qr ../KindleHF-Install.zip .)
+          (cd dist && sha256sum KindleHF-Install.zip KindleHF-Source.tar.gz nes snes9x_libretro.so > SHA256SUMS)
+          ls -lh dist/KindleHF-Install.zip dist/KindleHF-Source.tar.gz dist/nes dist/snes9x_libretro.so
 
-      - name: Upload Kindle installation ZIP and build evidence
+      - name: Upload KindleHF installation ZIP and build evidence
         uses: actions/upload-artifact@v4
         with:
-          name: kindle-nes-install-${{ github.sha }}
+          name: kindlehf-install-${{ github.sha }}
           path: |
-            dist/Kindle-NES-Install.zip
-            dist/Kindle-NES-Source.tar.gz
+            dist/KindleHF-Install.zip
+            dist/KindleHF-Source.tar.gz
             dist/SHA256SUMS
             dist/nes
             dist/nes.sha256
-            dist/elf-header.txt
-            dist/elf-attributes.txt
-            dist/elf-program-headers.txt
-            dist/elf-dynamic.txt
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Publish GitHub prerelease
+            dist/snes9x_libretro.so
+            dist/snes9x_libretro.so.sha256
+            dist/snes9x-elf-header.txt
+            dist/snes9x-elf-attributes.txt
+            dist/snes9x-elf-dynamic.txt
+          - name: Publish GitHub prerelease
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > dist/RELEASE-NOTES.md <<'EOF'
-          ## Kindle NES v0.1.11 — prerelease
+          ## KindleHF v0.2.0 — NES + SNES support preview
 
-          Native ARM KindleHF NES emulator package with the Gambatte-K2-style GTK2 ROM picker with responsive in-game event loop for the jailbroken Kindle Basic 10th Generation (2019), targeting firmware 5.16.8.
+          Native ARM KindleHF frontend for NES and SNES on jailbroken Kindle Basic 10th Generation (2019), targeting firmware 5.16.8.
 
           ### Downloads
-          - **Kindle-NES-Install.zip** — copy the `documents/` and `nes/` directories to the Kindle USB storage root.
-          - **Kindle-NES-Source.tar.gz** — complete source snapshot and pinned upstream dependency references.
-          - **nes** — standalone stripped ARM executable.
-          - **SHA256SUMS** — checksums for the install ZIP, source archive, and executable.
-          - ELF reports — architecture, ABI attributes, program headers, and dynamic dependency inspection.
+          - **KindleHF-Install.zip** — copy the `documents/` and `nes/` directories to the Kindle USB storage root.
+          - **KindleHF-Source.tar.gz** — source snapshot with pinned upstream dependencies and license notices.
+          - **nes** — standalone ARM hard-float frontend executable.
+          - **snes9x_libretro.so** — optional ARM hard-float SNES core, loaded dynamically.
+          - **SHA256SUMS** — checksums for the installation ZIP, source archive, and core binaries.
+          - ELF reports — architecture, ABI attributes, and runtime dependency inspection.
+
+          ### SNES support
+          - Adds a Snes9x libretro core as an optional shared library; the NES/libxnes code path remains separate.
+          - Adds .sfc, .smc, .swc, .fig, .bs, and .st ROM filtering and loading.
+          - Adds a SNES touchscreen layout with D-pad, A/B/X/Y, L/R, Select, and Start.
+          - Scales SNES video frames to the Kindle framebuffer while preserving aspect ratio and accepting the core's XRGB8888/RGB565/0RGB1555 pixel formats.
+          - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. Its license is included separately in the package.
 
           ### Validation
-          - GitHub-hosted Ubuntu 24.04 runner completed mapper-0 core/controller tests, NES 2.0 MMC1/CHR-RAM normalization tests, and a new Mapper 227 regression test covering BMC 1200-in-1 PRG banking modes, mirroring, CHR-RAM access, and cleanup.
-          - KindleHF cross-compilation and ELF checks completed successfully.
-          - The compatibility test uses an original synthetic MMC1 test cartridge, not the user's commercial Zelda ROM. The new build still requires confirmation on the physical Kindle with that exact ROM.
-          - The Kindle firmware FBInk build is MINIMAL and has image blitting disabled. The frontend now copies 8-bpp grayscale pixels directly into the mmap'ed framebuffer and uses FBInk only for the e-ink refresh ioctl; host CI tests stride, offsets, clipping, inversion, and bounds.
-          - This is **not yet validated on physical Kindle hardware**. Framebuffer waveform behavior, touchscreen event discovery/permissions, orientation, and real-game performance remain device-test items.
-
-          ### Interface and ROM selection
-          - GTK2 main window: Open Game, Options, Fullscreen, and Quit.
-          - Open Game launches the Gambatte-K2-style picker: Cancel and current path at the top, scrollable file list, parent-directory row, folders first, and touch-drag scrolling.
-          - Only `.nes` files are listed. Start browsing at `/mnt/us`; ROMs can remain in any subfolder. Cancel returns to the main window.
-          - The NES CPU/PPU and cartridge emulation remain libxnes; the Game Boy core is not included.
-          - GTK2/GLib/GDK libraries are dynamically linked from Kindle firmware and are not bundled.
-
-          ### Touchscreen controls and exit/menu behavior
-          - The v0.1.10 GC16 completion fence alone did not resolve the reported first-launch controller invisibility. v0.1.11 now schedules the first display from a GLib idle callback after entering the GTK main loop, advances seven NES frames before sampling the PPU front buffer, composes the controls and game into one framebuffer, and waits for GC16 completion before starting the A2 timer.
-          - Fixed the custom 5x7 bitmap font row order. The previous bit shift rendered every game-overlay label vertically inverted; BACK, MENU, PAUSE/RESUME, D-pad directions, A/B, SELECT/START, and game-menu labels now use the correct orientation.
-          - ROM launch now composes the game image and controller overlay into one framebuffer and submits one full-screen GC16 refresh. This avoids issuing a full-screen UI refresh immediately followed by a separate partial game refresh, which could leave the controller area stale until another touch event.
-          - The game overlay now has large BACK, MENU, and PAUSE/RESUME touch targets in the top bar, plus a visible D-pad, A/B, SELECT, and START pad.
-          - The gameplay viewport now starts below the full top toolbar. The old 600x800 fallback began rendering at y=30 and overwrote the lower half of the toolbar; the new layout keeps game refreshes separate from all controller controls.
-          - D-pad U/D/L/R labels are placed inside the directional arms; SELECT and START are larger, centered, high-contrast buttons; A/B labels are centered in their circles.
-          - Touch-down diagnostics are capped at 32 entries to prevent repeated taps from flooding the runtime log. The rendered-frame diagnostic now uses a real newline.
-          - MENU opens an in-game menu with Resume, Back to Library, and Quit Emulator actions. Back to Library releases controller state, closes the ROM session, and returns to the native GTK2 window; Quit Emulator exits cleanly.
-          - The main-window Options information dialog is non-modal so it cannot trap the GTK event loop.
-          - Touch discovery logs the evdev device name, axis codes/ranges, tracking/slot protocol, BTN_TOUCH/BTN_TOOL_FINGER capabilities, and axis transforms.
-          - The first 64 raw evdev events and first 32 SYN_REPORT frames are logged with mapped coordinates and NES button masks. This is diagnostic instrumentation: a device-node match alone does not prove that physical taps reach the app.
-          - The user's current device reports one MT slot; simultaneous multi-finger button combinations may therefore be unavailable on this Kindle.
-          - Physical Kindle touch calibration and button operation still require user-device verification; CI cannot emulate the Kindle touch controller.
-          
-          ### Gameplay freeze fix
-          - Gameplay now runs in short GLib timer callbacks inside the GTK main loop instead of a blocking emulation loop. This keeps GTK/X11 event dispatch alive after ROM selection and lets the Exit/Pause touch handling remain responsive.
-          - Runtime logs include ROM selection, detected evdev touchscreen, and game-loop startup at `/mnt/us/nes/nes.log`.
-
-          ### ROM compatibility
-          - Normalize basic NES 2.0 headers with 8-bit linear PRG/CHR bank counts into the legacy iNES format expected by the bundled libxnes parser.
-          - Add the standard BMC 1200-in-1 Mapper 227 address-latch board to the pinned libxnes build through a reproducible local patch. The supported board implements 16K/32K PRG modes, fixed high-bank mode, mirroring, and unbanked 8K CHR-RAM; separate battery-WRAM variants are not claimed.
-          - Synthesize writable 8 KB CHR memory for CHR-RAM cartridges because this libxnes MMC1 implementation routes CHR reads/writes through its CHR buffer.
-          - Host CI verifies a synthetic NES 2.0 mapper-1 (MMC1), CHR-RAM cartridge through normalization, core initialization, CHR read/write, and a frame step.
-          - NES 2.0 extended mapper IDs, submappers, and extended/exponent ROM sizes remain unsupported.
-
-          ### ROM loading diagnostics
-          - Log the selected path, file size, source header, normalized mapper and size, and core initialization result to `/mnt/us/nes/nes.log`.
-          - ROM load errors use a non-modal GTK dialog so unsupported cartridges return to the picker without entering a nested modal event loop.
-          - Avoid FBInk's disabled `fbink_print_raw_data` image path; use direct framebuffer mmap writes followed by `fbink_refresh`.
+          - Host CI runs the NES mapper/ROM compatibility tests, GTK2 picker test, and a mock-libretro SNES bridge test covering ROM load, input state, video callbacks, and frame timing.
+          - The cross-build verifies the ARMv7 hard-float/NEON ABI and checks that both binaries' runtime dependencies exist in the Kindle firmware sysroot.
+          - This build has not yet been validated on a physical Kindle. Real SNES ROM compatibility, touchscreen calibration, battery-save behavior, and performance remain device-test items.
 
           ### Current limitations
           - Audio is disabled.
-          - Save states and battery-backed saves are not implemented.
-          - Not all NES cartridge formats and mappers are supported.
+          - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
+          - Snes9x core options are not exposed by the current frontend.
+          - Not all NES mappers, SNES enhancement chips, or cartridge variants are guaranteed to work.
           EOF
           ASSETS=(
-            dist/Kindle-NES-Install.zip
-            dist/Kindle-NES-Source.tar.gz
+            dist/KindleHF-Install.zip
+            dist/KindleHF-Source.tar.gz
             dist/SHA256SUMS
             dist/nes
             dist/nes.sha256
+            dist/snes9x_libretro.so
+            dist/snes9x_libretro.so.sha256
+            dist/snes9x-elf-header.txt
+            dist/snes9x-elf-attributes.txt
+            dist/snes9x-elf-dynamic.txt
             dist/elf-header.txt
             dist/elf-attributes.txt
             dist/elf-program-headers.txt
             dist/elf-dynamic.txt
           )
-          if gh release view v0.1.11 >/dev/null 2>&1; then
-            gh release upload v0.1.11 "${ASSETS[@]}" --clobber
+          if gh release view v0.2.0 >/dev/null 2>&1; then
+            gh release upload v0.2.0 "${ASSETS[@]}" --clobber
           else
-            gh release create v0.1.11 "${ASSETS[@]}" \
+            gh release create v0.2.0 "${ASSETS[@]}" \
               --target "$GITHUB_SHA" \
-              --title "Kindle NES v0.1.11" \
+              --title "KindleHF v0.2.0" \
               --prerelease \
               --notes-file dist/RELEASE-NOTES.md
           fi

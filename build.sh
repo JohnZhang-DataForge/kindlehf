@@ -106,6 +106,7 @@ file dist/snes9x_libretro.so
 "$READELF" -d dist/snes9x_libretro.so | tee dist/snes9x-elf-dynamic.txt
 grep -q 'Machine:.*ARM' dist/snes9x-elf-header.txt
 grep -q 'Tag_CPU_arch: v7' dist/snes9x-elf-attributes.txt
+grep -q 'Tag_Advanced_SIMD_arch: NEONv1' dist/snes9x-elf-attributes.txt
 grep -q 'Tag_ABI_VFP_args: VFP registers' dist/snes9x-elf-attributes.txt
 
 # Apply the small, source-controlled mapper extension after checking out the
