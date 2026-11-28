@@ -16,32 +16,6 @@ static gboolean widget_is_touch_target(GtkWidget *widget) {
            GTK_IS_TREE_VIEW(widget);
 }
 
-static void hit_test_widget(GtkWidget *widget, HitTest *hit, gint depth) {
-    GtkAllocation allocation;
-    gint x, y;
-
-    if (!GTK_WIDGET_VISIBLE(widget) || !GTK_WIDGET_MAPPED(widget) ||
-        !GTK_WIDGET_IS_SENSITIVE(widget))
-        return;
-
-    if (!gtk_widget_translate_coordinates(hit->toplevel, widget,
-                                          hit->x, hit->y, &x, &y))
-        return;
-
-    gtk_widget_get_allocation(widget, &allocation);
-    if (x < 0 || y < 0 || x >= allocation.width || y >= allocation.height)
-        return;
-
-    if (widget_is_touch_target(widget) && depth >= hit->best_depth) {
-        hit->best = widget;
-        hit->best_depth = depth;
-    }
-
-    if (GTK_IS_CONTAINER(widget))
-        gtk_container_forall(GTK_CONTAINER(widget),
-                             (GtkCallback)hit_test_widget, hit);
-}
-
 /* gtk_container_forall's callback has no depth parameter; recurse via this
  * small adapter so the deepest interactive child wins. */
 typedef struct {
