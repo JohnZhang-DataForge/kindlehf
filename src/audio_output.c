@@ -43,6 +43,7 @@ static int g_active, g_stopping, g_failed;
 static pthread_t g_writer;
 static int g_writer_started;
 static char g_fifo_path[128];
+static int g_fifo_fd = -1;
 static unsigned g_input_rate;
 static int16_t g_mono_batch[AUDIO_BATCH_FRAMES * 2u];
 static size_t g_mono_frames;
@@ -249,13 +250,17 @@ static void set_writer_error(const char *message) {
 
 static void *writer_thread(void *unused) {
     uint8_t chunk[AUDIO_WRITE_CHUNK];
-    int fd = -1;
+    int fd = g_fifo_fd;
     sigset_t blocked;
     (void)unused;
 
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &blocked, NULL);
+    if (fd < 0) {
+        set_writer_error("audio FIFO was not opened before the streaming thread");
+        return NULL;
+    }
 
     for (;;) {
         size_t bytes = queue_pop(chunk, sizeof(chunk));
@@ -263,41 +268,23 @@ static void *writer_thread(void *unused) {
         if (bytes == 0) break;
 
         while (offset < bytes && !should_stop()) {
-            if (fd < 0) {
-                fd = open(g_fifo_path, O_WRONLY | O_NONBLOCK);
-                if (fd < 0) {
-                    if (errno == ENXIO || errno == EINTR) {
-                        struct timespec delay = {0, 50000000L};
-                        nanosleep(&delay, NULL);
-                        continue;
-                    }
-                    set_writer_error("could not open the audio FIFO");
-                    break;
-                }
-            }
-
-            {
-                ssize_t written = write(fd, chunk + offset, bytes - offset);
-                if (written > 0) {
-                    offset += (size_t)written;
-                } else if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-                    struct pollfd pfd;
-                    pfd.fd = fd;
-                    pfd.events = POLLOUT;
-                    pfd.revents = 0;
-                    (void)poll(&pfd, 1, 100);
-                } else {
-                    close(fd);
-                    fd = -1;
-                    set_writer_error("the Kindle Bluetooth audio stream closed unexpectedly");
-                    break;
-                }
+            ssize_t written = write(fd, chunk + offset, bytes - offset);
+            if (written > 0) {
+                offset += (size_t)written;
+            } else if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                struct pollfd pfd;
+                pfd.fd = fd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                (void)poll(&pfd, 1, 100);
+            } else {
+                set_writer_error("the Kindle Bluetooth audio stream closed unexpectedly");
+                return NULL;
             }
         }
         if (should_stop()) break;
     }
 
-    if (fd >= 0) close(fd);
     return NULL;
 }
 
@@ -352,9 +339,20 @@ int audio_output_start(unsigned input_sample_rate) {
         log_message("could not create the audio FIFO");
         return -1;
     }
+    /* Open both FIFO ends before GStreamer enters PLAYING. This avoids a
+     * blocking filesrc open while gst_element_set_state is changing state. */
+    g_fifo_fd = open(g_fifo_path, O_RDWR | O_NONBLOCK);
+    if (g_fifo_fd < 0) {
+        log_message("could not open the audio FIFO");
+        unlink(g_fifo_path);
+        g_fifo_path[0] = '\0';
+        return -1;
+    }
     g_input_rate = input_sample_rate;
 
     if (create_pipeline(input_sample_rate) != 0) {
+        close(g_fifo_fd);
+        g_fifo_fd = -1;
         unlink(g_fifo_path);
         g_fifo_path[0] = '\0';
         return -1;
@@ -375,6 +373,8 @@ int audio_output_start(unsigned input_sample_rate) {
         g_stopping = 1;
         pthread_mutex_unlock(&g_lock);
         release_gstreamer_pipeline();
+        close(g_fifo_fd);
+        g_fifo_fd = -1;
         unlink(g_fifo_path);
         g_fifo_path[0] = '\0';
         log_message("could not start the audio streaming thread");
@@ -398,6 +398,10 @@ void audio_output_stop(void) {
     if (g_writer_started) {
         pthread_join(g_writer, NULL);
         g_writer_started = 0;
+    }
+    if (g_fifo_fd >= 0) {
+        close(g_fifo_fd);
+        g_fifo_fd = -1;
     }
     release_gstreamer_pipeline();
     if (g_fifo_path[0]) unlink(g_fifo_path);
