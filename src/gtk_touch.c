@@ -158,7 +158,7 @@ static unsigned touch_debug_events;
 static void touch_debug(const char *action, GtkWidget *widget,
                         gint x, gint y) {
     if (touch_debug_events >= 160) return;
-    fprintf(stderr, "NES: gtk-touch %s widget=%s x=%d y=%d\\n",
+    fprintf(stderr, "NES: gtk-touch %s widget=%s x=%d y=%d\n",
             action, widget ? G_OBJECT_TYPE_NAME(widget) : "(none)", x, y);
     fflush(stderr);
     touch_debug_events++;
