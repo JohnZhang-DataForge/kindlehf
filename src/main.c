@@ -5,6 +5,8 @@
 #include "snes_core.h"
 #include "framebuffer_blit.h"
 #include "audio_output.h"
+#include "save_state.h"
+#include "nes_state.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +44,10 @@ static int game_x, game_y, game_w, game_h;
 static char root_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static char current_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static struct xnes_ctx_t *nes;
+static struct xnes_state_t *nes_state;
+static char active_rom_path[MAX_PATH_LEN];
+static uint32_t active_rom_crc;
+static unsigned current_save_slot = 1;
 enum EmulatorSystem { SYSTEM_NONE, SYSTEM_NES, SYSTEM_SNES };
 static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window;
@@ -243,8 +249,17 @@ static int is_snes_rom_path(const char *path) {
 }
 static int load_rom_path(const char *path, char *error, size_t error_size) {
     if (error && error_size) error[0] = '\0';
+    uint32_t rom_crc = 0;
     if (!path) {
         if (error && error_size) snprintf(error, error_size, "No ROM was selected.");
+        return -1;
+    }
+    if (strlen(path) >= sizeof(active_rom_path)) {
+        if (error && error_size) snprintf(error, error_size, "ROM path is too long for save-state tracking.");
+        return -1;
+    }
+    if (save_state_crc32_file(path, &rom_crc) != 0) {
+        if (error && error_size) snprintf(error, error_size, "Cannot calculate ROM checksum: %s", strerror(errno));
         return -1;
     }
     fprintf(stderr, "KindleHF: opening ROM: %s\n", path);
@@ -288,6 +303,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
         }
         free(data);
         snes_core_unload();
+        if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
         if (nes) { xnes_ctx_free(nes); nes = NULL; }
         nes = xnes_ctx_alloc(core_data, core_size);
         free(core_data);
@@ -298,12 +314,16 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
         }
         xnes_set_speed(nes, 1.0f);
         xnes_set_audio(nes, NULL, nes_audio_sample, 44100);
+        nes_state = xnes_state_alloc(nes, 1);
+        if (!nes_state) fprintf(stderr, "KindleHF: NES save-state allocation failed; saves disabled for this game
+");
         active_system = SYSTEM_NES;
         fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
                 mapper, normalized ? "yes" : "no");
     } else if (is_snes_rom_path(path)) {
         const char *core_path = getenv("KINDLEHF_SNES_CORE");
         if (!core_path || !*core_path) core_path = "/mnt/us/nes/bin/snes9x_libretro.so";
+        if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
         if (nes) { xnes_ctx_free(nes); nes = NULL; }
         if (snes_core_load(core_path, path, error, error_size) != 0) {
             fprintf(stderr, "KindleHF: SNES core load failed: %s\n",
@@ -316,6 +336,8 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             snprintf(error, error_size, "Unsupported ROM extension. Choose .nes, .sfc, .smc, .swc, .fig, .bs, or .st.");
         return -1;
     }
+    snprintf(active_rom_path, sizeof(active_rom_path), "%s", path);
+    active_rom_crc = rom_crc;
     in_game = 1;
     paused = 0;
     menu_open = 0;
@@ -391,14 +413,109 @@ static void draw_game_ui(void) {
     draw_text(screen_buf, screen_w, screen_h, screen_w*43/100 + (screen_w*13/100 - 58)/2, screen_h*84/100 + 8, "START", 2, 0);
 }
 
+static void show_plain_error_dialog(GtkWindow *parent, const char *message);
+
+static int transfer_game_state(int load, char *message, size_t message_size) {
+    char path[1024], error[192] = {0};
+    uint8_t *payload = NULL;
+    size_t payload_size = 0;
+    int result = -1;
+
+    if (!in_game || active_system == SYSTEM_NONE || !active_rom_path[0]) {
+        snprintf(message, message_size, "No game is currently running.");
+        return -1;
+    }
+    if (save_state_build_path(active_rom_path, active_rom_crc, current_save_slot,
+                              path, sizeof(path)) != 0) {
+        snprintf(message, message_size, "Could not build the save-state file path.");
+        return -1;
+    }
+
+    if (load) {
+        size_t expected_size = 0;
+        if (active_system == SYSTEM_NES) {
+            if (!nes || !nes_state) {
+                snprintf(message, message_size, "NES save-state memory is unavailable.");
+                return -1;
+            }
+            expected_size = nes_state->length;
+        } else if (snes_core_serialize_size(&expected_size) != 0) {
+            snprintf(message, message_size, "The SNES core does not support save states.");
+            return -1;
+        }
+        if (save_state_read_file(path, (uint32_t)active_system, current_save_slot,
+                                 active_rom_crc, expected_size, &payload,
+                                 &payload_size, error, sizeof(error)) != 0) {
+            snprintf(message, message_size, "Load failed: %s", error);
+            return -1;
+        }
+        if (active_system == SYSTEM_NES)
+            result = nes_state_import(nes, nes_state, payload, payload_size);
+        else
+            result = snes_core_unserialize(payload, payload_size);
+        free(payload);
+        if (result != 0) {
+            snprintf(message, message_size, "The save state could not be restored by this core.");
+            return -1;
+        }
+        snprintf(message, message_size, "Loaded save state from slot %u.", current_save_slot);
+    } else {
+        if (active_system == SYSTEM_NES) {
+            if (!nes || !nes_state) {
+                snprintf(message, message_size, "NES save-state memory is unavailable.");
+                return -1;
+            }
+            if (nes_state_export(nes, nes_state, &payload, &payload_size) != 0) {
+                snprintf(message, message_size, "Could not capture the NES game state.");
+                return -1;
+            }
+        } else {
+            if (snes_core_serialize_size(&payload_size) != 0) {
+                snprintf(message, message_size, "The SNES core does not support save states.");
+                return -1;
+            }
+            payload = (uint8_t *)malloc(payload_size);
+            if (!payload || snes_core_serialize(payload, payload_size) != 0) {
+                free(payload);
+                snprintf(message, message_size, "Could not capture the SNES game state.");
+                return -1;
+            }
+        }
+        result = save_state_write_file(path, (uint32_t)active_system, current_save_slot,
+                                       active_rom_crc, payload, payload_size,
+                                       error, sizeof(error));
+        free(payload);
+        if (result != 0) {
+            snprintf(message, message_size, "Save failed: %s", error);
+            return -1;
+        }
+        snprintf(message, message_size, "Saved game state to slot %u.", current_save_slot);
+    }
+    fprintf(stderr, "KindleHF: %s state slot=%u path=%s\n",
+            load ? "loaded" : "saved", current_save_slot, path);
+    fflush(stderr);
+    return 0;
+}
+
+static void save_state_action(int load) {
+    char message[256];
+    (void)transfer_game_state(load, message, sizeof(message));
+    show_plain_error_dialog(GTK_WINDOW(main_window), message);
+    draw_game_menu();
+}
+
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 56 / 100;
-    int px = (screen_w - pw) / 2, py = screen_h * 22 / 100;
-    int bw = pw - 48, bh = ph / 7;
-    int y_resume = ph / 5 - bh / 2;
-    int y_audio = (ph * 2) / 5 - bh / 2;
-    int y_library = (ph * 3) / 5 - bh / 2;
-    int y_quit = (ph * 4) / 5 - bh / 2;
+    int pw = screen_w * 80 / 100, ph = screen_h * 72 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 14 / 100;
+    int bw = pw - 48, bh = ph / 11;
+    int first_y = ph / 12, step = ph / 8;
+    int y_resume = first_y;
+    int y_save = first_y + step;
+    int y_load = first_y + step * 2;
+    int y_slot = first_y + step * 3;
+    int y_audio = first_y + step * 4;
+    int y_library = first_y + step * 5;
+    int y_quit = first_y + step * 6;
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
@@ -408,6 +525,22 @@ static void draw_game_menu(void) {
     fill_rect(panel, pw, ph, 24, y_resume, bw, bh, 230);
     rect(panel, pw, ph, 24, y_resume, bw, bh, 0);
     center_text(panel, pw, ph, y_resume + bh/2 - 7, "RESUME", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_save, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_save, bw, bh, 0);
+    center_text(panel, pw, ph, y_save + bh/2 - 7, "SAVE STATE SLOT", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_load, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_load, bw, bh, 0);
+    center_text(panel, pw, ph, y_load + bh/2 - 7, "LOAD STATE SLOT", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_slot, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_slot, bw, bh, 0);
+    {
+        char slot_label[40];
+        snprintf(slot_label, sizeof(slot_label), "CHANGE SLOT (%u/3)", current_save_slot);
+        center_text(panel, pw, ph, y_slot + bh/2 - 7, slot_label, 2, 0);
+    }
 
     fill_rect(panel, pw, ph, 24, y_audio, bw, bh, 230);
     rect(panel, pw, ph, 24, y_audio, bw, bh, 0);
@@ -631,10 +764,13 @@ static int scale_axis(int v, int minv, int maxv, int outmax) {
 
 static void unload_game_core(void) {
     audio_output_stop();
+    if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
     if (active_system == SYSTEM_NES && nes) xnes_ctx_free(nes);
     else if (active_system == SYSTEM_SNES) snes_core_unload();
     nes = NULL;
     active_system = SYSTEM_NONE;
+    active_rom_path[0] = ' ';
+    active_rom_crc = 0;
 }
 static void exit_game(void) {
     release_controller();
@@ -653,13 +789,17 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 56 / 100;
-        int button_h = panel_h / 7;
-        int rel_y = y - screen_h * 22 / 100;
-        int resume_y = panel_h / 5 - button_h / 2;
-        int audio_y = (panel_h * 2) / 5 - button_h / 2;
-        int library_y = (panel_h * 3) / 5 - button_h / 2;
-        int quit_y = (panel_h * 4) / 5 - button_h / 2;
+        int panel_h = screen_h * 72 / 100;
+        int button_h = panel_h / 11;
+        int rel_y = y - screen_h * 14 / 100;
+        int first_y = panel_h / 12, step = panel_h / 8;
+        int resume_y = first_y;
+        int save_y = first_y + step;
+        int load_y = first_y + step * 2;
+        int slot_y = first_y + step * 3;
+        int audio_y = first_y + step * 4;
+        int library_y = first_y + step * 5;
+        int quit_y = first_y + step * 6;
         if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0;
@@ -667,6 +807,13 @@ static void process_touch_point(int x, int y) {
             draw_game_ui();
             render_game(1);
             fprintf(stderr, "NES: in-game menu action=resume\n");
+        } else if (rel_y >= save_y && rel_y < save_y + button_h) {
+            save_state_action(0);
+        } else if (rel_y >= load_y && rel_y < load_y + button_h) {
+            save_state_action(1);
+        } else if (rel_y >= slot_y && rel_y < slot_y + button_h) {
+            current_save_slot = current_save_slot % KINDLEHF_SAVE_SLOT_COUNT + 1u;
+            draw_game_menu();
         } else if (rel_y >= audio_y && rel_y < audio_y + button_h) {
             audio_enabled = !audio_enabled;
             if (audio_enabled) start_game_audio();
