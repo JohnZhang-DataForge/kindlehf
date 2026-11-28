@@ -29,5 +29,8 @@ const uint32_t *snes_core_get_frame(unsigned *width, unsigned *height,
                                     size_t *pitch_bytes);
 uint64_t snes_core_frame_time_ns(void);
 unsigned snes_core_sample_rate(void);
+int snes_core_serialize_size(size_t *size_out);
+int snes_core_serialize(void *data, size_t size);
+int snes_core_unserialize(const void *data, size_t size);
 
 #endif
