@@ -91,11 +91,11 @@ fi
 # statically linked into the GPL frontend; its upstream non-commercial license
 # and notices are shipped separately with the optional core.
 make -C vendor/snes9x/libretro clean || true
+CFLAGS="-O2 -DNDEBUG -DARM -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
+CXXFLAGS="-O2 -DNDEBUG -std=c++14 -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
 make -j2 -C vendor/snes9x/libretro \
     platform=unix-armv7-neon-hardfloat HAVE_NEON=1 ARCH=arm \
-    CC="$CC" CXX="$CXX" AR="$AR" \
-    CFLAGS="-O2 -DNDEBUG -DARM -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
-    CXXFLAGS="-O2 -DNDEBUG -DARM -std=c++14 -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -marm -fPIC" \
+    CC="$CC" CXX="$CXX" AR="$AR" LTO= \
     LDFLAGS="-static-libgcc -static-libstdc++"
 test -s vendor/snes9x/libretro/snes9x_libretro.so
 cp vendor/snes9x/libretro/snes9x_libretro.so dist/snes9x_libretro.so
