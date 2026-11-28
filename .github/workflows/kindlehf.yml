@@ -26,6 +26,8 @@ jobs:
       - name: Host-side NES core and controller tests
         run: |
           mkdir -p build/host vendor
+          git clone https://github.com/snes9xgit/snes9x vendor/snes9x
+          git -C vendor/snes9x checkout --detach 1bcc369e89f08243e0a462882fb1f3e42e51de3a
           gcc -std=gnu11 -O2 -Wall -Wextra -Wno-deprecated-declarations \
             -Isrc $(pkg-config --cflags gtk+-2.0) \
             -c src/file_picker.c -o build/host/file_picker.o
@@ -50,6 +52,14 @@ jobs:
             src/rom_compat.c tests/test_rom_compat.c "${XNES_SOURCES[@]}" \
             -lm -o build/host/test_rom_compat
           build/host/test_rom_compat
+          gcc -std=gnu11 -O2 -Wall -Wextra -fPIC -shared \
+            -Ivendor/snes9x/libretro tests/mock_snes_core.c \
+            -o build/host/mock_snes_core.so
+          gcc -std=gnu11 -O2 -Wall -Wextra \
+            -Ivendor/snes9x/libretro -Isrc \
+            src/snes_core.c tests/test_snes_core.c -ldl \
+            -o build/host/test_snes_core
+          build/host/test_snes_core build/host/mock_snes_core.so
           gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
             src/framebuffer_blit.c tests/test_framebuffer_blit.c \
             -o build/host/test_framebuffer_blit
