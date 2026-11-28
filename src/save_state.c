@@ -43,6 +43,31 @@ static uint32_t get_u32le(const uint8_t *p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static int ensure_parent_directory(const char *path) {
+    char parent[1024];
+    char *slash;
+    char *p;
+    size_t length;
+
+    if (!path || strlen(path) >= sizeof(parent)) return -1;
+    strcpy(parent, path);
+    slash = strrchr(parent, '/');
+    if (!slash) return 0;
+    if (slash == parent) return 0;
+    *slash = '\0';
+    for (p = parent + 1; ; p++) {
+        if (*p == '/' || *p == '\0') {
+            char saved = *p;
+            *p = '\0';
+            if (mkdir(parent, 0755) != 0 && errno != EEXIST) return -1;
+            *p = saved;
+            if (!saved) break;
+        }
+    }
+    length = strlen(parent);
+    return length ? 0 : -1;
+}
+
 static int write_all(int fd, const void *buffer, size_t size) {
     const uint8_t *p = (const uint8_t *)buffer;
     while (size) {
@@ -122,11 +147,7 @@ int save_state_write_file(const char *path, uint32_t system, unsigned slot,
         set_error(error, error_size, "Invalid save-state data.");
         return -1;
     }
-    if (mkdir("/mnt/us/nes", 0755) != 0 && errno != EEXIST) {
-        set_error(error, error_size, "Cannot create the NES data directory.");
-        return -1;
-    }
-    if (mkdir(KINDLEHF_SAVE_STATE_DIR, 0755) != 0 && errno != EEXIST) {
+    if (ensure_parent_directory(path) != 0) {
         set_error(error, error_size, "Cannot create the save-state directory.");
         return -1;
     }
