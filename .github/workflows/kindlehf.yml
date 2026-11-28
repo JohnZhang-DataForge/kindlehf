@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev
+            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev libgstreamer1.0-0 gstreamer1.0-plugins-base
 
       - name: Host-side NES/SNES core and controller tests
         run: |
