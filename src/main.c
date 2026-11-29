@@ -513,7 +513,7 @@ static void save_state_action(int load) {
 }
 
 static const char *display_refresh_name(void) {
-    return display_refresh_mode == DISPLAY_REFRESH_FAST ? "FAST GC16" : "CLEAN GC16";
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? "FAST" : "CLEAN";
 }
 
 static WFM_MODE_INDEX_T display_refresh_waveform(void) {
