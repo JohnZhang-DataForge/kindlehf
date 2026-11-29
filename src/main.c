@@ -54,6 +54,7 @@ static GtkWidget *main_window;
 static int picker_requested;
 static int in_game, paused, menu_open;
 static int audio_enabled = 1;
+static unsigned render_quality = 0; /* 0=high, 1=balanced, 2=fast */
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
@@ -504,18 +505,24 @@ static void save_state_action(int load) {
     draw_game_menu();
 }
 
+static const char *render_quality_name(void) {
+    static const char *names[] = { "HIGH QUALITY", "BALANCED", "FAST" };
+    return names[render_quality < 3u ? render_quality : 0u];
+}
+
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 72 / 100;
-    int px = (screen_w - pw) / 2, py = screen_h * 14 / 100;
-    int bw = pw - 48, bh = ph / 11;
-    int first_y = ph / 12, step = ph / 8;
+    int pw = screen_w * 80 / 100, ph = screen_h * 80 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 10 / 100;
+    int bw = pw - 48, bh = ph / 13;
+    int first_y = ph / 14, step = ph / 9;
     int y_resume = first_y;
     int y_save = first_y + step;
     int y_load = first_y + step * 2;
     int y_slot = first_y + step * 3;
     int y_audio = first_y + step * 4;
-    int y_library = first_y + step * 5;
-    int y_quit = first_y + step * 6;
+    int y_quality = first_y + step * 5;
+    int y_library = first_y + step * 6;
+    int y_quit = first_y + step * 7;
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
@@ -552,6 +559,14 @@ static void draw_game_menu(void) {
     center_text(panel, pw, ph, y_audio + bh/2 - 7,
                 audio_enabled ? "BLUETOOTH AUDIO ON" : "BLUETOOTH AUDIO OFF", 2, 0);
 
+    fill_rect(panel, pw, ph, 24, y_quality, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_quality, bw, bh, 0);
+    {
+        char quality_label[48];
+        snprintf(quality_label, sizeof(quality_label), "RENDER: %s", render_quality_name());
+        center_text(panel, pw, ph, y_quality + bh/2 - 7, quality_label, 1, 0);
+    }
+
     fill_rect(panel, pw, ph, 24, y_library, bw, bh, 230);
     rect(panel, pw, ph, 24, y_library, bw, bh, 0);
     center_text(panel, pw, ph, y_library + bh/2 - 7, "BACK TO LIBRARY", 2, 0);
@@ -578,42 +593,50 @@ static void update_game_viewport(int source_width, int source_height) {
     game_x = (screen_w - game_w) / 2;
     game_y = 60 + (available_height - game_h) / 2;
 }
+struct GamePixelSource {
+    const uint32_t *snes_frame;
+    size_t snes_pitch;
+};
+
+static uint32_t read_game_pixel(void *context, unsigned source_x, unsigned source_y) {
+    const struct GamePixelSource *source = (const struct GamePixelSource *)context;
+    if (active_system == SYSTEM_NES)
+        return xnes_get_pixel(nes, (int)source_x, (int)source_y);
+    return source->snes_frame[(size_t)source_y *
+                              (source->snes_pitch / sizeof(uint32_t)) + source_x];
+}
+
 static void render_game(int full_refresh) {
-    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
     static unsigned rendered_frames;
     const uint32_t *snes_frame = NULL;
     unsigned source_width = 256, source_height = 240;
     size_t source_pitch = 0;
-    unsigned int min_gray = 255, max_gray = 0, dark_pixels = 0;
-    int x, y;
-    if (active_system == SYSTEM_NES) { if (!nes) return; }
-    else if (active_system == SYSTEM_SNES) {
+    struct GamePixelSource source;
+    unsigned scale;
+    if (active_system == SYSTEM_NES) {
+        if (!nes) return;
+    } else if (active_system == SYSTEM_SNES) {
         snes_frame = snes_core_get_frame(&source_width, &source_height, &source_pitch);
         if (!snes_frame) return;
     } else return;
+
     update_game_viewport((int)source_width, (int)source_height);
-    for (y = 0; y < game_h; y++) {
-        unsigned sy = (unsigned)((uint64_t)y * source_height / (unsigned)game_h);
-        for (x = 0; x < game_w; x++) {
-            unsigned sx = (unsigned)((uint64_t)x * source_width / (unsigned)game_w);
-            uint32_t p;
-            if (active_system == SYSTEM_NES)
-                p = xnes_get_pixel(nes, (int)((uint64_t)x * 256u / (unsigned)game_w),
-                                   (int)((uint64_t)y * 240u / (unsigned)game_h));
-            else p = snes_frame[(size_t)sy * (source_pitch / sizeof(uint32_t)) + sx];
-            unsigned int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-            unsigned int gray = (r*30 + g*59 + b*11) / 100;
-            unsigned int threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
-            if (gray < min_gray) min_gray = gray;
-            if (gray > max_gray) max_gray = gray;
-            if (gray < 240) dark_pixels++;
-            game_buf[(size_t)y * game_w + x] = (gray > threshold) ? 255 : 0;
-        }
+    source.snes_frame = snes_frame;
+    source.snes_pitch = source_pitch;
+    scale = render_quality == 1u ? 2u : (render_quality == 2u ? 4u : 1u);
+    if (nes_render_gray8_scaled(game_buf, game_w, game_h,
+                                source_width, source_height, scale,
+                                render_quality != 2u,
+                                read_game_pixel, &source) != 0) {
+        fprintf(stderr, "KindleHF: scaled game rendering failed: %s\n", strerror(errno));
+        fflush(stderr);
+        return;
     }
+
     if (rendered_frames < 3) {
-        fprintf(stderr, "KindleHF: rendered frame %u source=%ux%u viewport=%dx%d grayscale=%u..%u nonwhite=%u/%u\n",
+        fprintf(stderr, "KindleHF: rendered frame %u source=%ux%u viewport=%dx%d quality=%s sample=%ux%u\n",
                 rendered_frames + 1, source_width, source_height, game_w, game_h,
-                min_gray, max_gray, dark_pixels, (unsigned)(game_w * game_h));
+                render_quality_name(), scale, scale);
         fflush(stderr);
     }
     rendered_frames++;
@@ -794,17 +817,18 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 72 / 100;
-        int button_h = panel_h / 11;
-        int rel_y = y - screen_h * 14 / 100;
-        int first_y = panel_h / 12, step = panel_h / 8;
+        int panel_h = screen_h * 80 / 100;
+        int button_h = panel_h / 13;
+        int rel_y = y - screen_h * 10 / 100;
+        int first_y = panel_h / 14, step = panel_h / 9;
         int resume_y = first_y;
         int save_y = first_y + step;
         int load_y = first_y + step * 2;
         int slot_y = first_y + step * 3;
         int audio_y = first_y + step * 4;
-        int library_y = first_y + step * 5;
-        int quit_y = first_y + step * 6;
+        int quality_y = first_y + step * 5;
+        int library_y = first_y + step * 6;
+        int quit_y = first_y + step * 7;
         if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0;
@@ -824,6 +848,10 @@ static void process_touch_point(int x, int y) {
             if (audio_enabled) start_game_audio();
             else audio_output_stop();
             fprintf(stderr, "KindleHF: Bluetooth audio %s\n", audio_enabled ? "enabled" : "disabled");
+            draw_game_menu();
+        } else if (rel_y >= quality_y && rel_y < quality_y + button_h) {
+            render_quality = (render_quality + 1u) % 3u;
+            fprintf(stderr, "KindleHF: render quality changed to %s\n", render_quality_name());
             draw_game_menu();
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
             fprintf(stderr, "NES: in-game menu action=back-to-library\n");
