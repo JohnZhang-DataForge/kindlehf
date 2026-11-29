@@ -521,10 +521,10 @@ static unsigned display_batch_frame_count(void) {
 }
 
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 72 / 100;
-    int px = (screen_w - pw) / 2, py = screen_h * 14 / 100;
-    int bw = pw - 48, bh = ph / 11;
-    int first_y = ph / 12, step = ph / 8;
+    int pw = screen_w * 80 / 100, ph = screen_h * 80 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 10 / 100;
+    int bw = pw - 48, bh = ph / 13;
+    int first_y = ph / 14, step = ph / 9;
     int y_resume = first_y;
     int y_save = first_y + step;
     int y_load = first_y + step * 2;
