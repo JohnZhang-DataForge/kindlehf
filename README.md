@@ -10,7 +10,7 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 - **Input:** Linux evdev touchscreen.
 - **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
 - **Audio:** optional Bluetooth headphones/speakers through the Kindle firmware GStreamer `mixersink`; pair the device in Kindle Settings before starting a game. Audio can be toggled from the in-game MENU.
-- **E-ink:** selectable Fast A2 / Clean GC16 refresh modes. Fast A2 submits updates every three emulated frames and favors responsiveness over ghosting/image fidelity; Clean GC16 uses the slower, cleaner waveform. The Kindle panel itself is not a 60 Hz display.
+- **E-ink:** selectable Fast GC16_FAST / Clean GC16 refresh modes. Fast GC16_FAST submits updates every three emulated frames and favors responsiveness over ghosting/image fidelity; Clean GC16 uses the slower, cleaner waveform. The Kindle panel itself is not a 60 Hz display.
 
 **Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
 
@@ -56,7 +56,7 @@ The launcher stages both the executable and optional SNES shared library under `
 
 The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. NES mono and SNES stereo samples are streamed through a bounded background queue to the Kindle firmware GStreamer `mixersink`, which routes audio to a paired Bluetooth headset or speaker. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
 
-The in-game MENU includes **REFRESH: FAST A2 / CLEAN GC16**. Fast A2 uses the Kindle's fast black-and-white waveform (roughly 120 ms on supported devices) and submits a frame every three emulated frames instead of seven, reducing software-side batching delay. The tradeoff is more ghosting and less faithful grayscale transitions. Clean GC16 uses the slower, higher-fidelity waveform and waits for completion. The EPDC may merge queued updates, so Fast mode does not make the physical panel refresh at 60 FPS; the real refresh rate remains hardware-limited.
+The in-game MENU includes **REFRESH: FAST A2 / CLEAN GC16**. Fast GC16_FAST uses the Kindle-specific faster grayscale waveform, trading some fidelity for latency and submits a frame every three emulated frames instead of seven, reducing software-side batching delay. The tradeoff is more ghosting and less faithful grayscale transitions. Clean GC16 requests a flashing full update for the game region and waits for completion to clear accumulated ghosting. The EPDC may merge queued updates, so Fast mode does not make the physical panel refresh at 60 FPS; the real refresh rate remains hardware-limited.
 
 ## Current limitations
 
