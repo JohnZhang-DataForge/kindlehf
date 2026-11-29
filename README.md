@@ -10,6 +10,7 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 - **Input:** Linux evdev touchscreen.
 - **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
 - **Audio:** optional Bluetooth headphones/speakers through the Kindle firmware GStreamer `mixersink`; pair the device in Kindle Settings before starting a game. Audio can be toggled from the in-game MENU.
+- **Rendering:** selectable High Quality / Balanced / Fast modes. Lower-quality modes sample fewer output pixels and replicate blocks to reduce CPU work in the grayscale renderer.
 - **E-ink:** seven emulated frames per display update; monochrome Bayer conversion and A2 game updates. This is not 60 Hz display output.
 
 **Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
@@ -55,6 +56,8 @@ Toolchain: `arm-kindlehf-linux-gnueabihf`, KOReader koxtoolchain 2026.08, plus K
 The launcher stages both the executable and optional SNES shared library under `/var/tmp` before starting the app because Kindle USB storage may be mounted `noexec`. It exports `KINDLEHF_SNES_CORE` to point at the staged core. If the SNES library is absent, NES games remain available and SNES games report a clear load error.
 
 The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. NES mono and SNES stereo samples are streamed through a bounded background queue to the Kindle firmware GStreamer `mixersink`, which routes audio to a paired Bluetooth headset or speaker. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
+
+The in-game MENU cycles render quality between **HIGH QUALITY** (full-resolution sampling with Bayer dithering), **BALANCED** (one source-pixel lookup per 2x2 output block), and **FAST** (one lookup per 4x4 output block, with simple black/white thresholding). Balanced reduces renderer source-pixel lookups by up to 4x; Fast reduces them by up to 16x. This speeds up framebuffer conversion work, but does not make the NES/SNES emulation core run faster or increase the Kindle's physical e-ink refresh rate. Lower settings look increasingly blocky.
 
 ## Current limitations
 
