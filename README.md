@@ -10,8 +10,7 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 - **Input:** Linux evdev touchscreen.
 - **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
 - **Audio:** optional Bluetooth headphones/speakers through the Kindle firmware GStreamer `mixersink`; pair the device in Kindle Settings before starting a game. Audio can be toggled from the in-game MENU.
-- **Rendering:** selectable High Quality / Balanced / Fast modes. Lower-quality modes sample fewer output pixels and replicate blocks to reduce CPU work in the grayscale renderer.
-- **E-ink:** seven emulated frames per display update; monochrome Bayer conversion and A2 game updates. This is not 60 Hz display output.
+- **E-ink:** selectable Fast A2 / Clean GC16 refresh modes. Fast A2 submits updates every three emulated frames and favors responsiveness over ghosting/image fidelity; Clean GC16 uses the slower, cleaner waveform. The Kindle panel itself is not a 60 Hz display.
 
 **Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
 
@@ -43,7 +42,7 @@ The public GitHub Actions workflow:
 1. Downloads the pinned KOReader KindleHF toolchain and verifies its SHA-256.
 2. Checks out pinned FBInk, libxnes, Snes9x, and Kindle SDK sources.
 3. Builds the NES executable and ARM hard-float Snes9x libretro shared library.
-4. Runs host-side ROM, mapper, picker, mock-libretro SNES bridge, framebuffer blit, and render-quality scaling tests.
+4. Runs host-side ROM, mapper, picker, and mock-libretro SNES bridge tests.
 5. Verifies ARM ELF/ABI attributes and runtime dependencies.
 6. Uploads an installation ZIP and a source archive containing the pinned upstream sources and license notices.
 
@@ -57,7 +56,7 @@ The launcher stages both the executable and optional SNES shared library under `
 
 The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. NES mono and SNES stereo samples are streamed through a bounded background queue to the Kindle firmware GStreamer `mixersink`, which routes audio to a paired Bluetooth headset or speaker. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
 
-The in-game MENU cycles render quality between **HIGH QUALITY** (full-resolution sampling with Bayer dithering), **BALANCED** (one source-pixel lookup per 2x2 output block), and **FAST** (one lookup per 4x4 output block, with simple black/white thresholding). Balanced reduces renderer source-pixel lookups by up to 4x; Fast reduces them by up to 16x. This speeds up framebuffer conversion work, but does not make the NES/SNES emulation core run faster or increase the Kindle's physical e-ink refresh rate. Lower settings look increasingly blocky.
+The in-game MENU includes **REFRESH: FAST A2 / CLEAN GC16**. Fast A2 uses the Kindle's fast black-and-white waveform (roughly 120 ms on supported devices) and submits a frame every three emulated frames instead of seven, reducing software-side batching delay. The tradeoff is more ghosting and less faithful grayscale transitions. Clean GC16 uses the slower, higher-fidelity waveform and waits for completion. The EPDC may merge queued updates, so Fast mode does not make the physical panel refresh at 60 FPS; the real refresh rate remains hardware-limited.
 
 ## Current limitations
 
