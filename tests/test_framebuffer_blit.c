@@ -47,6 +47,66 @@ int main(void) {
                           src, 4, 3, 0, 0, 0) == -1);
     assert(errno == ERANGE);
 
+
+    {
+        uint8_t scaled[8u * 8u];
+        unsigned reads = 0;
+        unsigned yy, xx;
+        struct PixelSource { unsigned *reads; } source = { &reads };
+        uint32_t read_test_pixel(void *opaque, unsigned sx, unsigned sy) {
+            struct PixelSource *state = (struct PixelSource *)opaque;
+            (void)sy;
+            (*state->reads)++;
+            return sx >= 4u ? 0x00ffffffu : 0x00000000u;
+        }
+
+        memset(scaled, 0x5a, sizeof(scaled));
+        assert(nes_render_gray8_scaled(scaled, 8, 8, 8, 8, 2, 0,
+                                       read_test_pixel, &source) == 0);
+        assert(reads == 16u); /* one source read per 2x2 destination block */
+        for (yy = 0; yy < 8; yy++) {
+            for (xx = 0; xx < 8; xx++) {
+                assert(scaled[yy * 8u + xx] == (xx < 4u ? 0u : 255u));
+            }
+        }
+
+        reads = 0;
+        assert(nes_render_gray8_scaled(scaled, 8, 8, 8, 8, 4, 0,
+                                       read_test_pixel, &source) == 0);
+        assert(reads == 4u); /* 16x fewer source reads than full resolution */
+        for (yy = 0; yy < 8; yy++) {
+            for (xx = 0; xx < 8; xx++) {
+                assert(scaled[yy * 8u + xx] == (xx < 4u ? 0u : 255u));
+            }
+        }
+
+        errno = 0;
+        assert(nes_render_gray8_scaled(scaled, 8, 8, 8, 8, 0, 0,
+                                       read_test_pixel, &source) == -1);
+        assert(errno == EINVAL);
+    }
+
+    {
+        uint8_t dithered[16];
+        unsigned reads = 0;
+        struct PixelSource { unsigned *reads; } source = { &reads };
+        uint32_t gray_pixel(void *opaque, unsigned sx, unsigned sy) {
+            struct PixelSource *state = (struct PixelSource *)opaque;
+            (void)sx; (void)sy;
+            (*state->reads)++;
+            return 0x00808080u;
+        }
+        unsigned black = 0, white = 0, i;
+        assert(nes_render_gray8_scaled(dithered, 4, 4, 4, 4, 1, 1,
+                                       gray_pixel, &source) == 0);
+        assert(reads == 16u);
+        for (i = 0; i < sizeof(dithered); i++) {
+            if (dithered[i] == 0u) black++;
+            else if (dithered[i] == 255u) white++;
+        }
+        assert(black > 0u && white > 0u);
+    }
+
     puts("PASS: direct 8-bpp framebuffer blit, stride, offsets, clipping, inversion and bounds");
     return 0;
 }
