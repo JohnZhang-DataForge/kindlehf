@@ -43,7 +43,7 @@ The public GitHub Actions workflow:
 1. Downloads the pinned KOReader KindleHF toolchain and verifies its SHA-256.
 2. Checks out pinned FBInk, libxnes, Snes9x, and Kindle SDK sources.
 3. Builds the NES executable and ARM hard-float Snes9x libretro shared library.
-4. Runs host-side ROM, mapper, picker, and mock-libretro SNES bridge tests.
+4. Runs host-side ROM, mapper, picker, mock-libretro SNES bridge, framebuffer blit, and render-quality scaling tests.
 5. Verifies ARM ELF/ABI attributes and runtime dependencies.
 6. Uploads an installation ZIP and a source archive containing the pinned upstream sources and license notices.
 
