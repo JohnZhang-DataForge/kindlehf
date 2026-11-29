@@ -205,15 +205,15 @@ static int show_raw_mode(uint8_t *buf, int w, int h, int x, int y,
         return rc;
     }
     if (display_submit_count < 3) {
-        fprintf(stderr, "NES: framebuffer refresh submitted rect=%d,%d %dx%d waveform=%d\n",
-                x, y, w, h, (int)waveform);
+        fprintf(stderr, "NES: framebuffer refresh submitted rect=%d,%d %dx%d waveform=%d flashing=%d\n",
+                x, y, w, h, (int)waveform, flashing);
         fflush(stderr);
     }
     display_submit_count++;
 
     /*
-     * Fence full-quality e-ink updates before allowing subsequent A2 game
-     * frames. On Kindle the EPDC queues/merges updates asynchronously.
+     * Fence full-quality e-ink updates before allowing subsequent fast-waveform
+     * game frames. On Kindle the EPDC queues/merges updates asynchronously.
      * Without this wait, the first partial game refresh can race the initial
      * full-screen GC16 refresh; the controller then appears only after a
      * later full refresh (e.g. when the user taps PAUSE).
