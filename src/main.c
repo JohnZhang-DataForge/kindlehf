@@ -176,7 +176,8 @@ static void center_text(uint8_t *buf, int w, int h, int y, const char *s, int sc
     draw_text(buf, w, h, (w - width) / 2, y, s, scale, c);
 }
 
-static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T waveform) {
+static int show_raw_mode(uint8_t *buf, int w, int h, int x, int y,
+                         WFM_MODE_INDEX_T waveform, int flashing) {
     FBInkConfig cfg = fb_cfg;
     int rc;
 
@@ -195,7 +196,7 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
 
     /* FBInk's Kindle firmware build is MINIMAL and compiles image blitting out.
        Copy pixels ourselves, then ask FBInk only to submit the e-ink refresh. */
-    cfg.is_flashing = false;
+    cfg.is_flashing = flashing ? true : false;
     cfg.wfm_mode = waveform;
     rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
     if (rc < 0) {
@@ -219,7 +220,7 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
      *
      * FBInk documents marker 0 as "the last update submitted by this session".
      */
-    if (waveform == WFM_GC16) {
+    if (flashing || waveform == WFM_GC16) {
         int wait_rc = fbink_wait_for_complete(fbfd, 0U);
         if (wait_rc < 0) {
             fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\n",
@@ -231,6 +232,11 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
         }
     }
     return rc;
+}
+
+static int show_raw(uint8_t *buf, int w, int h, int x, int y,
+                    WFM_MODE_INDEX_T waveform) {
+    return show_raw_mode(buf, w, h, x, y, waveform, 0);
 }
 
 static int path_within_root(const char *path, const char *root) {
@@ -507,23 +513,23 @@ static void save_state_action(int load) {
 }
 
 static const char *display_refresh_name(void) {
-    return display_refresh_mode == DISPLAY_REFRESH_FAST ? "FAST A2" : "CLEAN GC16";
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? "FAST GC16" : "CLEAN GC16";
 }
 
 static WFM_MODE_INDEX_T display_refresh_waveform(void) {
-    return display_refresh_mode == DISPLAY_REFRESH_FAST ? WFM_A2 : WFM_GC16;
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? WFM_GC16_FAST : WFM_GC16;
 }
 
 static unsigned display_batch_frame_count(void) {
-    /* A2 is about 120 ms on Kindle; submit more often so queued/merged
-       updates can use the newest game frame without waiting for 7 frames. */
+    /* GC16_FAST is the Kindle-specific faster grayscale waveform. Submit
+       more often so the EPDC can display newer frames without long batching. */
     return display_refresh_mode == DISPLAY_REFRESH_FAST ? 3u : DISPLAY_BATCH_FRAMES;
 }
 
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 80 / 100;
-    int px = (screen_w - pw) / 2, py = screen_h * 10 / 100;
-    int bw = pw - 48, bh = ph / 13;
+    int pw = screen_w * 90 / 100, ph = screen_h * 90 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 5 / 100;
+    int bw = pw - 32, bh = ph / 12;
     int first_y = ph / 14, step = ph / 9;
     int y_resume = first_y;
     int y_save = first_y + step;
@@ -574,7 +580,7 @@ static void draw_game_menu(void) {
     {
         char refresh_label[40];
         snprintf(refresh_label, sizeof(refresh_label), "REFRESH: %s", display_refresh_name());
-        center_text(panel, pw, ph, y_refresh + bh/2 - 7, refresh_label, 1, 0);
+        center_text(panel, pw, ph, y_refresh + bh/2 - 7, refresh_label, 2, 0);
     }
 
     fill_rect(panel, pw, ph, 24, y_library, bw, bh, 230);
@@ -647,8 +653,10 @@ static void render_game(int full_refresh) {
         for (row = 0; row < game_h; row++)
             memcpy(screen_buf + (size_t)(game_y + row) * screen_w + game_x,
                    game_buf + (size_t)row * game_w, (size_t)game_w);
-        show_raw(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16);
-    } else show_raw(game_buf, game_w, game_h, game_x, game_y, display_refresh_waveform());
+        show_raw_mode(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16, 1);
+    } else show_raw_mode(game_buf, game_w, game_h, game_x, game_y,
+                         display_refresh_waveform(),
+                         display_refresh_mode == DISPLAY_REFRESH_CLEAN);
     if (paused && !menu_open) {
         uint8_t overlay[250 * 84];
         memset(overlay, 255, sizeof(overlay));
@@ -819,9 +827,9 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 80 / 100;
-        int button_h = panel_h / 13;
-        int rel_y = y - screen_h * 10 / 100;
+        int panel_h = screen_h * 90 / 100;
+        int button_h = panel_h / 12;
+        int rel_y = y - screen_h * 5 / 100;
         int first_y = panel_h / 14, step = panel_h / 9;
         int resume_y = first_y;
         int save_y = first_y + step;
@@ -831,7 +839,7 @@ static void process_touch_point(int x, int y) {
         int refresh_y = first_y + step * 5;
         int library_y = first_y + step * 6;
         int quit_y = first_y + step * 7;
-        if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
+        if (x < screen_w * 5 / 100 || x > screen_w * 95 / 100) return;
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0;
             paused = 0;
@@ -856,7 +864,7 @@ static void process_touch_point(int x, int y) {
                                        ? DISPLAY_REFRESH_CLEAN : DISPLAY_REFRESH_FAST;
             fprintf(stderr, "KindleHF: display refresh mode=%s waveform=%s batch=%u frames\n",
                     display_refresh_name(),
-                    display_refresh_mode == DISPLAY_REFRESH_FAST ? "A2" : "GC16",
+                    display_refresh_mode == DISPLAY_REFRESH_FAST ? "GC16_FAST" : "GC16_FLASH",
                     display_batch_frame_count());
             draw_game_menu();
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
