@@ -53,7 +53,7 @@ NES gameplay:
 - MENU > LOAD STATE SLOT: restores the selected slot.
 - MENU > CHANGE SLOT: cycles between slots 1, 2, and 3.
 - MENU > BLUETOOTH AUDIO ON/OFF: toggles game sound output to a paired Bluetooth headset or speaker.
-- MENU > REFRESH: cycles FAST A2 and CLEAN GC16. Fast A2 submits frames more often and favors responsiveness, but can leave more ghosting and rougher grayscale transitions. Clean GC16 is slower but reduces ghosting.
+- MENU > REFRESH: cycles FAST GC16_FAST and CLEAN GC16. Fast GC16_FAST submits frames more often and favors responsiveness, but can leave more ghosting and rougher grayscale transitions. Clean GC16 is slower but reduces ghosting.
 
 SNES gameplay:
 - D-pad: lower-left.
@@ -72,7 +72,7 @@ NOTES AND LIMITATIONS
 - Save states capture emulator memory and CPU/device state. They are not the same as battery-backed SRAM saves.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
-- E-ink refreshes are batched; the display does not update at 60 FPS. Fast A2 reduces the software-side frame batching delay, but the physical panel refresh remains limited by its waveform and controller.
+- E-ink refreshes are batched; the display does not update at 60 FPS. Fast GC16_FAST reduces the software-side frame batching delay, but the physical panel refresh remains limited by its waveform and controller.
 - Cross-compilation and host tests do not replace testing on a physical Kindle.
 
 TROUBLESHOOTING
