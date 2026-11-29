@@ -47,12 +47,13 @@ NES gameplay:
 - A/B: lower-right.
 - SELECT/START: lower middle.
 - BACK: upper-left, returns to the emulator window.
-- MENU: top center; opens Resume, Save State, Load State, Change Slot, Bluetooth Audio, Back to Library, and Quit Emulator.
+- MENU: top center; opens Resume, Save State, Load State, Change Slot, Bluetooth Audio, Render Quality, Back to Library, and Quit Emulator.
 - PAUSE/RESUME: upper-right.
 - MENU > SAVE STATE SLOT: saves the current game into the selected slot.
 - MENU > LOAD STATE SLOT: restores the selected slot.
 - MENU > CHANGE SLOT: cycles between slots 1, 2, and 3.
 - MENU > BLUETOOTH AUDIO ON/OFF: toggles game sound output to a paired Bluetooth headset or speaker.
+- MENU > RENDER: cycles HIGH QUALITY, BALANCED, and FAST. Balanced uses 2x2 pixel blocks (up to 4x fewer renderer source reads); Fast uses 4x4 blocks and no dithering (up to 16x fewer source reads). Lower settings look blockier. This reduces renderer CPU work, not the emulator core's game logic or the e-ink panel's physical refresh time.
 
 SNES gameplay:
 - D-pad: lower-left.
@@ -71,7 +72,7 @@ NOTES AND LIMITATIONS
 - Save states capture emulator memory and CPU/device state. They are not the same as battery-backed SRAM saves.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
-- E-ink refreshes are batched; the display does not update at 60 FPS.
+- E-ink refreshes are batched; the display does not update at 60 FPS. Render Quality can reduce the CPU work needed to convert frames, but cannot speed up the panel's physical refresh.
 - Cross-compilation and host tests do not replace testing on a physical Kindle.
 
 TROUBLESHOOTING
