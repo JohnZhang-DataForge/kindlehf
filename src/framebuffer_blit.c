@@ -98,10 +98,14 @@ int nes_render_gray8_scaled(uint8_t *destination,
                 output = gray >= 128u ? 255u : 0u;
             }
 
-            for (row = 0; row < block_height; row++) {
-                memset(destination + (size_t)(y + row) *
-                       (size_t)destination_width + (size_t)x,
-                       output, (size_t)block_width);
+            if (block_width == 1 && block_height == 1) {
+                destination[(size_t)y * (size_t)destination_width + (size_t)x] = output;
+            } else {
+                for (row = 0; row < block_height; row++) {
+                    memset(destination + (size_t)(y + row) *
+                           (size_t)destination_width + (size_t)x,
+                           output, (size_t)block_width);
+                }
             }
         }
     }
