@@ -451,6 +451,9 @@ static void draw_game_ui(void) {
 static void show_plain_error_dialog(GtkWindow *parent, const char *message);
 static void draw_game_menu(void);
 static void draw_game_message(void);
+static void draw_game_ui(void);
+static void render_game(int full_refresh);
+static void release_controller(void);
 
 static int transfer_game_state(int load, char *message, size_t message_size) {
     char path[1024], error[192] = {0};
