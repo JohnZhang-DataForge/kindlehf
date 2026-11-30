@@ -3,6 +3,7 @@
 #include "file_picker.h"
 #include "rom_compat.h"
 #include "snes_core.h"
+#include "audio_output.h"
 #include "framebuffer_blit.h"
 #include <ctype.h>
 #include <errno.h>
@@ -49,6 +50,8 @@ static int in_game, paused, menu_open;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
+static char active_rom_path[MAX_PATH_LEN];
+static char game_menu_status[40];
 
 #define MAX_TOUCH_POINTS 10
 struct TouchPoint {
@@ -221,7 +224,168 @@ static int is_snes_rom_path(const char *path) {
            has_extension(path, ".swc") || has_extension(path, ".fig") ||
            has_extension(path, ".bs") || has_extension(path, ".st");
 }
+
+#define SAVE_STATE_VERSION 1u
+#define SAVE_STATE_MAX_BYTES (128u * 1024u * 1024u)
+typedef struct {
+    char magic[8];
+    uint32_t version;
+    uint32_t system;
+    uint64_t rom_hash;
+    uint64_t payload_size;
+} SaveStateHeader;
+
+static uint64_t hash_rom_path(const char *path) {
+    uint64_t hash = 1469598103934665603ULL;
+    const unsigned char *p = (const unsigned char *)path;
+    while (*p) {
+        hash ^= *p++;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static int current_state_path(char *out, size_t out_size) {
+    const char *base;
+    char safe[48];
+    size_t i = 0;
+    uint64_t hash;
+    if (!active_rom_path[0] || !out || out_size == 0) return -1;
+    base = strrchr(active_rom_path, '/');
+    base = base ? base + 1 : active_rom_path;
+    while (*base && i + 1 < sizeof(safe)) {
+        unsigned char ch = (unsigned char)*base++;
+        safe[i++] = (isalnum(ch) || ch == '.' || ch == '-' || ch == '_') ? (char)ch : '_';
+    }
+    safe[i] = '\0';
+    hash = hash_rom_path(active_rom_path);
+    if (snprintf(out, out_size, "/mnt/us/nes/saves/%s-%016llx.khfstate",
+                 safe, (unsigned long long)hash) >= (int)out_size) return -1;
+    return 0;
+}
+
+static int save_state_to_disk(void) {
+    char path[1400], temp_path[1440];
+    SaveStateHeader header;
+    struct xnes_state_t *nes_state = NULL;
+    unsigned char *payload = NULL;
+    size_t payload_size = 0;
+    void *snes_payload = NULL;
+    FILE *file = NULL;
+    int ok = 0;
+
+    if (current_state_path(path, sizeof(path)) != 0) return -1;
+    memset(&header, 0, sizeof(header));
+    memcpy(header.magic, "KHFSTATE", 8);
+    header.version = SAVE_STATE_VERSION;
+    header.system = (uint32_t)active_system;
+    header.rom_hash = hash_rom_path(active_rom_path);
+
+    if (active_system == SYSTEM_NES && nes) {
+        nes_state = xnes_state_alloc(nes, 1);
+        if (!nes_state) return -1;
+        xnes_state_push(nes_state);
+        payload = nes_state->buffer;
+        payload_size = nes_state->length;
+    } else if (active_system == SYSTEM_SNES) {
+        payload_size = snes_core_serialize_size();
+        if (!payload_size || payload_size > SAVE_STATE_MAX_BYTES) return -1;
+        snes_payload = malloc(payload_size);
+        if (!snes_payload || snes_core_serialize(snes_payload, payload_size) != 0) {
+            free(snes_payload);
+            return -1;
+        }
+        payload = (unsigned char *)snes_payload;
+    } else {
+        return -1;
+    }
+
+    if (!payload_size || payload_size > SAVE_STATE_MAX_BYTES) goto done;
+    header.payload_size = payload_size;
+    if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", path) >= (int)sizeof(temp_path))
+        goto done;
+    file = fopen(temp_path, "wb");
+    if (!file) goto done;
+    if (fwrite(&header, sizeof(header), 1, file) != 1 ||
+        fwrite(payload, 1, payload_size, file) != payload_size ||
+        fflush(file) != 0 || fsync(fileno(file)) != 0) goto done;
+    if (fclose(file) != 0) { file = NULL; goto done; }
+    file = NULL;
+    if (rename(temp_path, path) != 0) goto done;
+    ok = 1;
+
+done:
+    if (file) fclose(file);
+    if (!ok) unlink(temp_path);
+    if (nes_state) xnes_state_free(nes_state);
+    free(snes_payload);
+    if (ok) fprintf(stderr, "KindleHF: saved state %s (%lu bytes)\n", path, (unsigned long)payload_size);
+    else fprintf(stderr, "KindleHF: save state failed (%s)\n", strerror(errno));
+    fflush(stderr);
+    return ok ? 0 : -1;
+}
+
+static int load_state_from_disk(void) {
+    char path[1400];
+    SaveStateHeader header;
+    FILE *file;
+    int result = -1;
+
+    if (current_state_path(path, sizeof(path)) != 0) return -1;
+    file = fopen(path, "rb");
+    if (!file) {
+        fprintf(stderr, "KindleHF: no save state for this ROM (%s)\n", path);
+        return -1;
+    }
+    if (fread(&header, sizeof(header), 1, file) != 1 ||
+        memcmp(header.magic, "KHFSTATE", 8) != 0 ||
+        header.version != SAVE_STATE_VERSION ||
+        header.system != (uint32_t)active_system ||
+        header.rom_hash != hash_rom_path(active_rom_path) ||
+        !header.payload_size || header.payload_size > SAVE_STATE_MAX_BYTES) {
+        fprintf(stderr, "KindleHF: save state header is invalid or belongs to another ROM\n");
+        goto done;
+    }
+
+    if (active_system == SYSTEM_NES && nes) {
+        struct xnes_state_t *state = xnes_state_alloc(nes, 1);
+        if (!state) goto done;
+        if (header.payload_size != state->length ||
+            fread(state->buffer, 1, state->length, file) != state->length) {
+            xnes_state_free(state);
+            goto done;
+        }
+        state->in = 1;
+        state->out = 0;
+        xnes_state_pop(state);
+        xnes_state_free(state);
+        result = 0;
+    } else if (active_system == SYSTEM_SNES) {
+        size_t expected = snes_core_serialize_size();
+        void *payload;
+        if (!expected || expected != header.payload_size) goto done;
+        payload = malloc(expected);
+        if (!payload) goto done;
+        if (fread(payload, 1, expected, file) == expected &&
+            snes_core_unserialize(payload, expected) == 0) result = 0;
+        free(payload);
+    }
+
+done:
+    fclose(file);
+    if (result == 0) {
+        fprintf(stderr, "KindleHF: loaded save state %s\n", path);
+        fflush(stderr);
+    } else {
+        fprintf(stderr, "KindleHF: load state failed\n");
+        fflush(stderr);
+    }
+    return result;
+}
+
 static int load_rom_path(const char *path, char *error, size_t error_size) {
+    audio_output_stop();
+    active_rom_path[0] = '\0';
     if (error && error_size) error[0] = '\0';
     if (!path) {
         if (error && error_size) snprintf(error, error_size, "No ROM was selected.");
@@ -277,7 +441,10 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         xnes_set_speed(nes, 1.0f);
+        xnes_set_audio(nes, NULL, audio_output_nes_sample, (int)AUDIO_OUTPUT_NES_RATE);
         active_system = SYSTEM_NES;
+        if (audio_output_start(AUDIO_OUTPUT_NES_RATE, 2) != 0)
+            fprintf(stderr, "KindleHF: NES audio unavailable; game will run silently\n");
         fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
                 mapper, normalized ? "yes" : "no");
     } else if (is_snes_rom_path(path)) {
@@ -290,11 +457,15 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         active_system = SYSTEM_SNES;
+        if (audio_output_start(snes_core_sample_rate(), 2) != 0)
+            fprintf(stderr, "KindleHF: SNES audio unavailable; game will run silently\n");
     } else {
         if (error && error_size)
             snprintf(error, error_size, "Unsupported ROM extension. Choose .nes, .sfc, .smc, .swc, .fig, .bs, or .st.");
         return -1;
     }
+    snprintf(active_rom_path, sizeof(active_rom_path), "%s", path);
+    game_menu_status[0] = ' ';
     in_game = 1;
     paused = 0;
     menu_open = 0;
