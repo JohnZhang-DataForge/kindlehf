@@ -356,6 +356,13 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
     return 0;
 }
 
+static void show_plain_error_dialog(GtkWindow *parent, const char *message);
+static void draw_game_menu(void);
+static void draw_game_message(void);
+static void draw_game_ui(void);
+static void render_game(int full_refresh);
+static void release_controller(void);
+
 static void show_plain_error_dialog(GtkWindow *parent, const char *message) {
     GtkWidget *dialog;
     GtkWidget *label;
@@ -448,12 +455,7 @@ static void draw_game_ui(void) {
     draw_text(screen_buf, screen_w, screen_h, screen_w*43/100 + (screen_w*13/100 - 58)/2, screen_h*84/100 + 8, "START", 2, 0);
 }
 
-static void show_plain_error_dialog(GtkWindow *parent, const char *message);
-static void draw_game_menu(void);
-static void draw_game_message(void);
-static void draw_game_ui(void);
-static void render_game(int full_refresh);
-static void release_controller(void);
+
 
 static int transfer_game_state(int load, char *message, size_t message_size) {
     char path[1024], error[192] = {0};
