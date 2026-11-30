@@ -265,7 +265,7 @@ static int current_state_path(char *out, size_t out_size) {
 }
 
 static int save_state_to_disk(void) {
-    char path[1400], temp_path[1440];
+    char path[1400], temp_path[1440] = { 0 };
     SaveStateHeader header;
     struct xnes_state_t *nes_state = NULL;
     unsigned char *payload = NULL;
@@ -316,7 +316,7 @@ static int save_state_to_disk(void) {
 
 done:
     if (file) fclose(file);
-    if (!ok) unlink(temp_path);
+    if (!ok && temp_path[0]) unlink(temp_path);
     if (nes_state) xnes_state_free(nes_state);
     free(snes_payload);
     if (ok) fprintf(stderr, "KindleHF: saved state %s (%lu bytes)\n", path, (unsigned long)payload_size);
