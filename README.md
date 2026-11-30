@@ -9,16 +9,15 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 - **Display:** FBInk raw framebuffer output for gameplay; Kindle GTK2/X11 window for the ROM picker.
 - **Input:** Linux evdev touchscreen.
 - **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
-- **Audio:** NES and SNES PCM audio is streamed through the Kindle firmware GStreamer `mixersink` to a paired Bluetooth A2DP headset. Pairing is managed in Kindle Settings; no ALSA or BlueZ stack is installed by this project.
-- **E-ink:** seven emulated frames per display update; monochrome Bayer conversion and A2 game updates. This is not 60 Hz display output.
+- **Audio:** optional Bluetooth headphones/speakers through the Kindle firmware GStreamer `mixersink`; pair the device in Kindle Settings before starting a game. Audio can be toggled from the in-game MENU.
+- **E-ink:** selectable Fast GC16_FAST / Clean GC16 refresh modes. Fast GC16_FAST submits updates every three emulated frames and favors responsiveness over ghosting/image fidelity; Clean GC16 uses the slower, cleaner waveform. The Kindle panel itself is not a 60 Hz display.
 
 **Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
 
 ## Repository layout
 
 - `src/main.c`: shared GTK2/FBInk frontend, game lifecycle, touchscreen controls, and frame scaling
-- `src/snes_core.c` / `src/snes_core.h`: dynamic libretro host for SNES video, audio, and serialization
-- `src/audio_output.c` / `src/audio_output.h`: buffered FIFO audio bridge to the Kindle firmware GStreamer `mixersink`
+- `src/snes_core.c` / `src/snes_core.h`: dynamic libretro host for the optional SNES core
 - `src/file_picker.c`: GTK2 ROM picker for NES and SNES file extensions
 - `build.sh`: reproducible KindleHF ARM build, including the optional Snes9x shared core
 - `.github/workflows/kindlehf.yml`: public GitHub Actions build, host tests, and installation packaging
@@ -43,7 +42,7 @@ The public GitHub Actions workflow:
 1. Downloads the pinned KOReader KindleHF toolchain and verifies its SHA-256.
 2. Checks out pinned FBInk, libxnes, Snes9x, and Kindle SDK sources.
 3. Builds the NES executable and ARM hard-float Snes9x libretro shared library.
-4. Runs host-side ROM, mapper, picker, NES save-state, and mock-libretro SNES audio/serialization bridge tests.
+4. Runs host-side ROM, mapper, picker, and mock-libretro SNES bridge tests.
 5. Verifies ARM ELF/ABI attributes and runtime dependencies.
 6. Uploads an installation ZIP and a source archive containing the pinned upstream sources and license notices.
 
@@ -55,17 +54,18 @@ Toolchain: `arm-kindlehf-linux-gnueabihf`, KOReader koxtoolchain 2026.08, plus K
 
 The launcher stages both the executable and optional SNES shared library under `/var/tmp` before starting the app because Kindle USB storage may be mounted `noexec`. It exports `KINDLEHF_SNES_CORE` to point at the staged core. If the SNES library is absent, NES games remain available and SNES games report a clear load error.
 
-The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`. Audio samples are buffered off the GTK thread and sent through a FIFO to the Kindle's `mixersink`; if no Bluetooth audio device is connected, the game continues silently.
+The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. NES mono and SNES stereo samples are streamed through a bounded background queue to the Kindle firmware GStreamer `mixersink`, which routes audio to a paired Bluetooth headset or speaker. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
+
+The in-game MENU includes **REFRESH: FAST A2 / CLEAN GC16**. Fast GC16_FAST uses the Kindle-specific faster grayscale waveform, trading some fidelity for latency and submits a frame every three emulated frames instead of seven, reducing software-side batching delay. The tradeoff is more ghosting and less faithful grayscale transitions. Clean GC16 requests a flashing full update for the game region and waits for completion to clear accumulated ghosting. The EPDC may merge queued updates, so Fast mode does not make the physical panel refresh at 60 FPS; the real refresh rate remains hardware-limited.
 
 ## Current limitations
 
-- Bluetooth audio requires headphones/speakers to be paired and connected in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices. Pairing and device selection are not controlled by KindleHF.
-- Save State and Load State in the in-game MENU provide one persistent quick-save slot per ROM under `/mnt/us/nes/saves/`. The file is checked against the ROM path, system, and save-state format version.
-- Save-state files are core/build-format dependent; do not expect them to survive incompatible emulator/core upgrades. SNES battery-backed SRAM persistence is separate and has not yet been implemented or validated.
+- Bluetooth pairing is managed by Kindle Settings; the emulator does not provide device scanning or pairing. Physical-device audio testing is still required for each firmware/model combination.
+- Three persistent save-state slots are available per ROM from the in-game MENU. Save files are stored in `/mnt/us/nes/saves/` and are checked against the ROM checksum. Battery-backed SRAM persistence is a separate feature.
 - SNES core options are left at upstream defaults; the current frontend does not expose the Snes9x option menu.
 - Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is required to confirm event-node selection and touch calibration.
 - The e-ink display is updated in batches; emulation cadence and display refresh cadence are separate.
-- Host tests and a successful cross-build do not prove that Bluetooth audio, save-state restore, or all commercial/homebrew games behave correctly on a physical Kindle. Device validation is still required.
+- A successful cross-build and mock-libretro test do not prove that all commercial or homebrew games run correctly on a physical Kindle.
 
 ## ROM loading troubleshooting
 
