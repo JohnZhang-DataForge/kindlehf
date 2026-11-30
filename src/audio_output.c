@@ -134,7 +134,7 @@ static void *audio_writer_main(void *unused) {
 
     for (;;) {
         size_t count;
-        int stopping;
+        int stopping, silence = 0;
         pthread_mutex_lock(&g_lock);
         stopping = g_stopping;
         if (g_used == 0 && !stopping) {
@@ -148,12 +148,21 @@ static void *audio_writer_main(void *unused) {
             pthread_cond_timedwait(&g_ready, &g_lock, &deadline);
         }
         stopping = g_stopping;
-        if (g_used == 0 && stopping) {
+        if (stopping) {
+            g_used = 0;
             pthread_mutex_unlock(&g_lock);
             break;
         }
-        count = g_used < sizeof(buffer) ? g_used : sizeof(buffer);
-        ring_copy_out(buffer, count);
+        if (g_used == 0) {
+            /* Keep the A2DP mixer stream alive during pause/menu idle. */
+            count = (size_t)g_rate * g_channels * 2u / 10u;
+            if (count > sizeof(buffer)) count = sizeof(buffer);
+            memset(buffer, 0, count);
+            silence = 1;
+        } else {
+            count = g_used < sizeof(buffer) ? g_used : sizeof(buffer);
+            ring_copy_out(buffer, count);
+        }
         pthread_mutex_unlock(&g_lock);
 
         while (fd < 0 && !stopping) {
@@ -211,6 +220,14 @@ static void *audio_writer_main(void *unused) {
                 pthread_mutex_unlock(&g_lock);
                 break;
             }
+        }
+        if (silence && !stopping) {
+            struct timespec duration;
+            uint64_t ns = (uint64_t)count * 1000000000ULL /
+                          ((uint64_t)g_rate * g_channels * 2u);
+            duration.tv_sec = (time_t)(ns / 1000000000ULL);
+            duration.tv_nsec = (long)(ns % 1000000000ULL);
+            nanosleep(&duration, NULL);
         }
         pthread_mutex_lock(&g_lock);
         stopping = g_stopping;
