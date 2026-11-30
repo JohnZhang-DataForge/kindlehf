@@ -3,8 +3,10 @@
 #include "file_picker.h"
 #include "rom_compat.h"
 #include "snes_core.h"
-#include "audio_output.h"
 #include "framebuffer_blit.h"
+#include "audio_output.h"
+#include "save_state.h"
+#include "nes_state.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -42,16 +44,21 @@ static int game_x, game_y, game_w, game_h;
 static char root_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static char current_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static struct xnes_ctx_t *nes;
+static struct xnes_state_t *nes_state;
+static char active_rom_path[MAX_PATH_LEN];
+static uint32_t active_rom_crc;
+static unsigned current_save_slot = 1;
 enum EmulatorSystem { SYSTEM_NONE, SYSTEM_NES, SYSTEM_SNES };
 static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window;
 static int picker_requested;
 static int in_game, paused, menu_open;
+static int audio_enabled = 1;
+enum DisplayRefreshMode { DISPLAY_REFRESH_FAST, DISPLAY_REFRESH_CLEAN };
+static enum DisplayRefreshMode display_refresh_mode = DISPLAY_REFRESH_FAST;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
-static char active_rom_path[MAX_PATH_LEN];
-static char game_menu_status[40];
 
 #define MAX_TOUCH_POINTS 10
 struct TouchPoint {
@@ -87,6 +94,24 @@ static const uint8_t font5x7[36][5] = {
 };
 
 static void on_signal(int sig) { (void)sig; quitting = 1; }
+
+static void nes_audio_sample(void *data, float sample) {
+    (void)data;
+    audio_output_write_mono_float(sample);
+}
+
+static unsigned active_audio_sample_rate(void) {
+    return active_system == SYSTEM_SNES ? snes_core_sample_rate() : 44100u;
+}
+
+static void start_game_audio(void) {
+    if (!audio_enabled) return;
+    if (audio_output_start(active_audio_sample_rate()) != 0) {
+        audio_enabled = 0;
+        fprintf(stderr, "KindleHF: Bluetooth audio unavailable; game will continue silently.\n");
+        fflush(stderr);
+    }
+}
 
 static void fill_rect(uint8_t *buf, int w, int h, int x, int y, int rw, int rh, uint8_t c) {
     int yy;
@@ -151,7 +176,8 @@ static void center_text(uint8_t *buf, int w, int h, int y, const char *s, int sc
     draw_text(buf, w, h, (w - width) / 2, y, s, scale, c);
 }
 
-static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T waveform) {
+static int show_raw_mode(uint8_t *buf, int w, int h, int x, int y,
+                         WFM_MODE_INDEX_T waveform, int flashing) {
     FBInkConfig cfg = fb_cfg;
     int rc;
 
@@ -170,7 +196,7 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
 
     /* FBInk's Kindle firmware build is MINIMAL and compiles image blitting out.
        Copy pixels ourselves, then ask FBInk only to submit the e-ink refresh. */
-    cfg.is_flashing = false;
+    cfg.is_flashing = flashing ? true : false;
     cfg.wfm_mode = waveform;
     rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
     if (rc < 0) {
@@ -179,33 +205,38 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
         return rc;
     }
     if (display_submit_count < 3) {
-        fprintf(stderr, "NES: framebuffer refresh submitted rect=%d,%d %dx%d waveform=%d\n",
-                x, y, w, h, (int)waveform);
+        fprintf(stderr, "NES: framebuffer refresh submitted rect=%d,%d %dx%d waveform=%d flashing=%d\n",
+                x, y, w, h, (int)waveform, flashing);
         fflush(stderr);
     }
     display_submit_count++;
 
     /*
-     * Fence full-quality e-ink updates before allowing subsequent A2 game
-     * frames. On Kindle the EPDC queues/merges updates asynchronously.
+     * Fence full-quality e-ink updates before allowing subsequent fast-waveform
+     * game frames. On Kindle the EPDC queues/merges updates asynchronously.
      * Without this wait, the first partial game refresh can race the initial
      * full-screen GC16 refresh; the controller then appears only after a
      * later full refresh (e.g. when the user taps PAUSE).
      *
      * FBInk documents marker 0 as "the last update submitted by this session".
      */
-    if (waveform == WFM_GC16) {
+    if (flashing || waveform == WFM_GC16) {
         int wait_rc = fbink_wait_for_complete(fbfd, 0U);
         if (wait_rc < 0) {
-            fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\\n",
+            fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\n",
                     wait_rc);
             fflush(stderr);
         } else if (display_submit_count <= 3) {
-            fprintf(stderr, "NES: GC16 refresh completed before next update\\n");
+            fprintf(stderr, "NES: GC16 refresh completed before next update\n");
             fflush(stderr);
         }
     }
     return rc;
+}
+
+static int show_raw(uint8_t *buf, int w, int h, int x, int y,
+                    WFM_MODE_INDEX_T waveform) {
+    return show_raw_mode(buf, w, h, x, y, waveform, 0);
 }
 
 static int path_within_root(const char *path, const char *root) {
@@ -224,171 +255,19 @@ static int is_snes_rom_path(const char *path) {
            has_extension(path, ".swc") || has_extension(path, ".fig") ||
            has_extension(path, ".bs") || has_extension(path, ".st");
 }
-
-#define SAVE_STATE_VERSION 1u
-#define SAVE_STATE_MAX_BYTES (128u * 1024u * 1024u)
-typedef struct {
-    char magic[8];
-    uint32_t version;
-    uint32_t system;
-    uint64_t rom_hash;
-    uint64_t payload_size;
-} SaveStateHeader;
-
-static uint64_t hash_rom_path(const char *path) {
-    uint64_t hash = 1469598103934665603ULL;
-    const unsigned char *p = (const unsigned char *)path;
-    while (*p) {
-        hash ^= *p++;
-        hash *= 1099511628211ULL;
-    }
-    return hash;
-}
-
-static int current_state_path(char *out, size_t out_size) {
-    const char *base;
-    char safe[48];
-    size_t i = 0;
-    uint64_t hash;
-    if (!active_rom_path[0] || !out || out_size == 0) return -1;
-    base = strrchr(active_rom_path, '/');
-    base = base ? base + 1 : active_rom_path;
-    while (*base && i + 1 < sizeof(safe)) {
-        unsigned char ch = (unsigned char)*base++;
-        safe[i++] = (isalnum(ch) || ch == '.' || ch == '-' || ch == '_') ? (char)ch : '_';
-    }
-    safe[i] = '\0';
-    hash = hash_rom_path(active_rom_path);
-    if (snprintf(out, out_size, "/mnt/us/nes/saves/%s-%016llx.khfstate",
-                 safe, (unsigned long long)hash) >= (int)out_size) return -1;
-    return 0;
-}
-
-static int save_state_to_disk(void) {
-    char path[1400], temp_path[1440] = { 0 };
-    SaveStateHeader header;
-    struct xnes_state_t *nes_state = NULL;
-    unsigned char *payload = NULL;
-    size_t payload_size = 0;
-    void *snes_payload = NULL;
-    FILE *file = NULL;
-    int ok = 0;
-
-    if (current_state_path(path, sizeof(path)) != 0) return -1;
-    memset(&header, 0, sizeof(header));
-    memcpy(header.magic, "KHFSTATE", 8);
-    header.version = SAVE_STATE_VERSION;
-    header.system = (uint32_t)active_system;
-    header.rom_hash = hash_rom_path(active_rom_path);
-
-    if (active_system == SYSTEM_NES && nes) {
-        nes_state = xnes_state_alloc(nes, 1);
-        if (!nes_state) return -1;
-        xnes_state_push(nes_state);
-        payload = nes_state->buffer;
-        payload_size = nes_state->length;
-    } else if (active_system == SYSTEM_SNES) {
-        payload_size = snes_core_serialize_size();
-        if (!payload_size || payload_size > SAVE_STATE_MAX_BYTES) return -1;
-        snes_payload = malloc(payload_size);
-        if (!snes_payload || snes_core_serialize(snes_payload, payload_size) != 0) {
-            free(snes_payload);
-            return -1;
-        }
-        payload = (unsigned char *)snes_payload;
-    } else {
-        return -1;
-    }
-
-    if (!payload_size || payload_size > SAVE_STATE_MAX_BYTES) goto done;
-    header.payload_size = payload_size;
-    if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", path) >= (int)sizeof(temp_path))
-        goto done;
-    file = fopen(temp_path, "wb");
-    if (!file) goto done;
-    if (fwrite(&header, sizeof(header), 1, file) != 1 ||
-        fwrite(payload, 1, payload_size, file) != payload_size ||
-        fflush(file) != 0 || fsync(fileno(file)) != 0) goto done;
-    if (fclose(file) != 0) { file = NULL; goto done; }
-    file = NULL;
-    if (rename(temp_path, path) != 0) goto done;
-    ok = 1;
-
-done:
-    if (file) fclose(file);
-    if (!ok && temp_path[0]) unlink(temp_path);
-    if (nes_state) xnes_state_free(nes_state);
-    free(snes_payload);
-    if (ok) fprintf(stderr, "KindleHF: saved state %s (%lu bytes)\n", path, (unsigned long)payload_size);
-    else fprintf(stderr, "KindleHF: save state failed (%s)\n", strerror(errno));
-    fflush(stderr);
-    return ok ? 0 : -1;
-}
-
-static int load_state_from_disk(void) {
-    char path[1400];
-    SaveStateHeader header;
-    FILE *file;
-    int result = -1;
-
-    if (current_state_path(path, sizeof(path)) != 0) return -1;
-    file = fopen(path, "rb");
-    if (!file) {
-        fprintf(stderr, "KindleHF: no save state for this ROM (%s)\n", path);
-        return -1;
-    }
-    if (fread(&header, sizeof(header), 1, file) != 1 ||
-        memcmp(header.magic, "KHFSTATE", 8) != 0 ||
-        header.version != SAVE_STATE_VERSION ||
-        header.system != (uint32_t)active_system ||
-        header.rom_hash != hash_rom_path(active_rom_path) ||
-        !header.payload_size || header.payload_size > SAVE_STATE_MAX_BYTES) {
-        fprintf(stderr, "KindleHF: save state header is invalid or belongs to another ROM\n");
-        goto done;
-    }
-
-    if (active_system == SYSTEM_NES && nes) {
-        struct xnes_state_t *state = xnes_state_alloc(nes, 1);
-        if (!state) goto done;
-        if (header.payload_size != state->length ||
-            fread(state->buffer, 1, state->length, file) != state->length) {
-            xnes_state_free(state);
-            goto done;
-        }
-        state->in = 1;
-        state->out = 0;
-        xnes_state_pop(state);
-        xnes_state_free(state);
-        result = 0;
-    } else if (active_system == SYSTEM_SNES) {
-        size_t expected = snes_core_serialize_size();
-        void *payload;
-        if (!expected || expected != header.payload_size) goto done;
-        payload = malloc(expected);
-        if (!payload) goto done;
-        if (fread(payload, 1, expected, file) == expected &&
-            snes_core_unserialize(payload, expected) == 0) result = 0;
-        free(payload);
-    }
-
-done:
-    fclose(file);
-    if (result == 0) {
-        fprintf(stderr, "KindleHF: loaded save state %s\n", path);
-        fflush(stderr);
-    } else {
-        fprintf(stderr, "KindleHF: load state failed\n");
-        fflush(stderr);
-    }
-    return result;
-}
-
 static int load_rom_path(const char *path, char *error, size_t error_size) {
-    audio_output_stop();
-    active_rom_path[0] = '\0';
     if (error && error_size) error[0] = '\0';
+    uint32_t rom_crc = 0;
     if (!path) {
         if (error && error_size) snprintf(error, error_size, "No ROM was selected.");
+        return -1;
+    }
+    if (strlen(path) >= sizeof(active_rom_path)) {
+        if (error && error_size) snprintf(error, error_size, "ROM path is too long for save-state tracking.");
+        return -1;
+    }
+    if (save_state_crc32_file(path, &rom_crc) != 0) {
+        if (error && error_size) snprintf(error, error_size, "Cannot calculate ROM checksum: %s", strerror(errno));
         return -1;
     }
     fprintf(stderr, "KindleHF: opening ROM: %s\n", path);
@@ -432,6 +311,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
         }
         free(data);
         snes_core_unload();
+        if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
         if (nes) { xnes_ctx_free(nes); nes = NULL; }
         nes = xnes_ctx_alloc(core_data, core_size);
         free(core_data);
@@ -441,15 +321,16 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         xnes_set_speed(nes, 1.0f);
-        xnes_set_audio(nes, NULL, audio_output_nes_sample, (int)AUDIO_OUTPUT_NES_RATE);
+        xnes_set_audio(nes, NULL, nes_audio_sample, 44100);
+        nes_state = xnes_state_alloc(nes, 1);
+        if (!nes_state) fprintf(stderr, "KindleHF: NES save-state allocation failed; saves disabled for this game\n");
         active_system = SYSTEM_NES;
-        if (audio_output_start(AUDIO_OUTPUT_NES_RATE, 2) != 0)
-            fprintf(stderr, "KindleHF: NES audio unavailable; game will run silently\n");
         fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
                 mapper, normalized ? "yes" : "no");
     } else if (is_snes_rom_path(path)) {
         const char *core_path = getenv("KINDLEHF_SNES_CORE");
         if (!core_path || !*core_path) core_path = "/mnt/us/nes/bin/snes9x_libretro.so";
+        if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
         if (nes) { xnes_ctx_free(nes); nes = NULL; }
         if (snes_core_load(core_path, path, error, error_size) != 0) {
             fprintf(stderr, "KindleHF: SNES core load failed: %s\n",
@@ -457,18 +338,17 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         active_system = SYSTEM_SNES;
-        if (audio_output_start(snes_core_sample_rate(), 2) != 0)
-            fprintf(stderr, "KindleHF: SNES audio unavailable; game will run silently\n");
     } else {
         if (error && error_size)
             snprintf(error, error_size, "Unsupported ROM extension. Choose .nes, .sfc, .smc, .swc, .fig, .bs, or .st.");
         return -1;
     }
     snprintf(active_rom_path, sizeof(active_rom_path), "%s", path);
-    game_menu_status[0] = 0;
+    active_rom_crc = rom_crc;
     in_game = 1;
     paused = 0;
     menu_open = 0;
+    start_game_audio();
     return 0;
 }
 
@@ -540,28 +420,177 @@ static void draw_game_ui(void) {
     draw_text(screen_buf, screen_w, screen_h, screen_w*43/100 + (screen_w*13/100 - 58)/2, screen_h*84/100 + 8, "START", 2, 0);
 }
 
+static void show_plain_error_dialog(GtkWindow *parent, const char *message);
+static void draw_game_menu(void);
+
+static int transfer_game_state(int load, char *message, size_t message_size) {
+    char path[1024], error[192] = {0};
+    uint8_t *payload = NULL;
+    size_t payload_size = 0;
+    int result = -1;
+
+    if (!in_game || active_system == SYSTEM_NONE || !active_rom_path[0]) {
+        snprintf(message, message_size, "No game is currently running.");
+        return -1;
+    }
+    if (save_state_build_path(active_rom_path, active_rom_crc, current_save_slot,
+                              path, sizeof(path)) != 0) {
+        snprintf(message, message_size, "Could not build the save-state file path.");
+        return -1;
+    }
+
+    if (load) {
+        size_t expected_size = 0;
+        if (active_system == SYSTEM_NES) {
+            if (!nes || !nes_state) {
+                snprintf(message, message_size, "NES save-state memory is unavailable.");
+                return -1;
+            }
+            expected_size = nes_state->length;
+        } else if (snes_core_serialize_size(&expected_size) != 0) {
+            snprintf(message, message_size, "The SNES core does not support save states.");
+            return -1;
+        }
+        if (save_state_read_file(path, (uint32_t)active_system, current_save_slot,
+                                 active_rom_crc, expected_size, &payload,
+                                 &payload_size, error, sizeof(error)) != 0) {
+            snprintf(message, message_size, "Load failed: %s", error);
+            return -1;
+        }
+        if (active_system == SYSTEM_NES)
+            result = nes_state_import(nes, nes_state, payload, payload_size);
+        else
+            result = snes_core_unserialize(payload, payload_size);
+        free(payload);
+        if (result != 0) {
+            snprintf(message, message_size, "The save state could not be restored by this core.");
+            return -1;
+        }
+        snprintf(message, message_size, "Loaded save state from slot %u.", current_save_slot);
+    } else {
+        if (active_system == SYSTEM_NES) {
+            if (!nes || !nes_state) {
+                snprintf(message, message_size, "NES save-state memory is unavailable.");
+                return -1;
+            }
+            if (nes_state_export(nes, nes_state, &payload, &payload_size) != 0) {
+                snprintf(message, message_size, "Could not capture the NES game state.");
+                return -1;
+            }
+        } else {
+            if (snes_core_serialize_size(&payload_size) != 0) {
+                snprintf(message, message_size, "The SNES core does not support save states.");
+                return -1;
+            }
+            payload = (uint8_t *)malloc(payload_size);
+            if (!payload || snes_core_serialize(payload, payload_size) != 0) {
+                free(payload);
+                snprintf(message, message_size, "Could not capture the SNES game state.");
+                return -1;
+            }
+        }
+        result = save_state_write_file(path, (uint32_t)active_system, current_save_slot,
+                                       active_rom_crc, payload, payload_size,
+                                       error, sizeof(error));
+        free(payload);
+        if (result != 0) {
+            snprintf(message, message_size, "Save failed: %s", error);
+            return -1;
+        }
+        snprintf(message, message_size, "Saved game state to slot %u.", current_save_slot);
+    }
+    fprintf(stderr, "KindleHF: %s state slot=%u path=%s\n",
+            load ? "loaded" : "saved", current_save_slot, path);
+    fflush(stderr);
+    return 0;
+}
+
+static void save_state_action(int load) {
+    char message[256];
+    (void)transfer_game_state(load, message, sizeof(message));
+    show_plain_error_dialog(GTK_WINDOW(main_window), message);
+    draw_game_menu();
+}
+
+static const char *display_refresh_name(void) {
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? "FAST" : "CLEAN";
+}
+
+static WFM_MODE_INDEX_T display_refresh_waveform(void) {
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? WFM_GC16_FAST : WFM_GC16;
+}
+
+static unsigned display_batch_frame_count(void) {
+    /* GC16_FAST is the Kindle-specific faster grayscale waveform. Submit
+       more often so the EPDC can display newer frames without long batching. */
+    return display_refresh_mode == DISPLAY_REFRESH_FAST ? 3u : DISPLAY_BATCH_FRAMES;
+}
+
 static void draw_game_menu(void) {
-    static const char *labels[] = {
-        "SAVE STATE", "LOAD STATE", "RESUME", "BACK TO LIBRARY", "QUIT EMULATOR"
-    };
-    int pw = screen_w * 86 / 100, ph = screen_h * 74 / 100;
-    int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
-    int bw = pw - 40, bh = ph * 10 / 100;
-    int first_y = ph * 20 / 100, step_y = ph * 14 / 100;
-    int i;
+    int pw = screen_w * 90 / 100, ph = screen_h * 90 / 100;
+    int px = (screen_w - pw) / 2, py = screen_h * 5 / 100;
+    int bw = pw - 32, bh = ph / 12;
+    int first_y = ph / 14, step = ph / 9;
+    int y_resume = first_y;
+    int y_save = first_y + step;
+    int y_load = first_y + step * 2;
+    int y_slot = first_y + step * 3;
+    int y_audio = first_y + step * 4;
+    int y_refresh = first_y + step * 5;
+    int y_library = first_y + step * 6;
+    int y_quit = first_y + step * 7;
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
     rect(panel, pw, ph, 0, 0, pw, ph, 0);
     center_text(panel, pw, ph, 20, "GAME OPTIONS", 2, 0);
-    for (i = 0; i < 5; i++) {
-        int y = first_y + i * step_y;
-        fill_rect(panel, pw, ph, 20, y, bw, bh, 230);
-        rect(panel, pw, ph, 20, y, bw, bh, 0);
-        center_text(panel, pw, ph, y + bh/2 - 7, labels[i], 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_resume, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_resume, bw, bh, 0);
+    center_text(panel, pw, ph, y_resume + bh/2 - 7, "RESUME", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_save, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_save, bw, bh, 0);
+    {
+        char save_label[40], load_label[40];
+        snprintf(save_label, sizeof(save_label), "SAVE STATE SLOT %u", current_save_slot);
+        snprintf(load_label, sizeof(load_label), "LOAD STATE SLOT %u", current_save_slot);
+        center_text(panel, pw, ph, y_save + bh/2 - 7, save_label, 2, 0);
+
+        fill_rect(panel, pw, ph, 24, y_load, bw, bh, 230);
+        rect(panel, pw, ph, 24, y_load, bw, bh, 0);
+        center_text(panel, pw, ph, y_load + bh/2 - 7, load_label, 2, 0);
     }
-    if (game_menu_status[0])
-        center_text(panel, pw, ph, ph - 34, game_menu_status, 1, 0);
+
+    fill_rect(panel, pw, ph, 24, y_slot, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_slot, bw, bh, 0);
+    {
+        char slot_label[40];
+        snprintf(slot_label, sizeof(slot_label), "CHANGE SLOT (%u/3)", current_save_slot);
+        center_text(panel, pw, ph, y_slot + bh/2 - 7, slot_label, 2, 0);
+    }
+
+    fill_rect(panel, pw, ph, 24, y_audio, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_audio, bw, bh, 0);
+    center_text(panel, pw, ph, y_audio + bh/2 - 7,
+                audio_enabled ? "BLUETOOTH AUDIO ON" : "BLUETOOTH AUDIO OFF", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_refresh, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_refresh, bw, bh, 0);
+    {
+        char refresh_label[40];
+        snprintf(refresh_label, sizeof(refresh_label), "REFRESH: %s", display_refresh_name());
+        center_text(panel, pw, ph, y_refresh + bh/2 - 7, refresh_label, 2, 0);
+    }
+
+    fill_rect(panel, pw, ph, 24, y_library, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_library, bw, bh, 0);
+    center_text(panel, pw, ph, y_library + bh/2 - 7, "BACK TO LIBRARY", 2, 0);
+
+    fill_rect(panel, pw, ph, 24, y_quit, bw, bh, 230);
+    rect(panel, pw, ph, 24, y_quit, bw, bh, 0);
+    center_text(panel, pw, ph, y_quit + bh/2 - 7, "QUIT EMULATOR", 2, 0);
+
     show_raw(panel, pw, ph, px, py, WFM_GC16);
     free(panel);
 }
@@ -624,8 +653,10 @@ static void render_game(int full_refresh) {
         for (row = 0; row < game_h; row++)
             memcpy(screen_buf + (size_t)(game_y + row) * screen_w + game_x,
                    game_buf + (size_t)row * game_w, (size_t)game_w);
-        show_raw(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16);
-    } else show_raw(game_buf, game_w, game_h, game_x, game_y, WFM_A2);
+        show_raw_mode(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16, 1);
+    } else show_raw_mode(game_buf, game_w, game_h, game_x, game_y,
+                         display_refresh_waveform(),
+                         display_refresh_mode == DISPLAY_REFRESH_CLEAN);
     if (paused && !menu_open) {
         uint8_t overlay[250 * 84];
         memset(overlay, 255, sizeof(overlay));
@@ -771,11 +802,13 @@ static int scale_axis(int v, int minv, int maxv, int outmax) {
 
 static void unload_game_core(void) {
     audio_output_stop();
-    active_rom_path[0] = '\0';
+    if (nes_state) { xnes_state_free(nes_state); nes_state = NULL; }
     if (active_system == SYSTEM_NES && nes) xnes_ctx_free(nes);
     else if (active_system == SYSTEM_SNES) snes_core_unload();
     nes = NULL;
     active_system = SYSTEM_NONE;
+    active_rom_path[0] = '\0';
+    active_rom_crc = 0;
 }
 static void exit_game(void) {
     release_controller();
@@ -794,39 +827,51 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 74 / 100;
-        int panel_y = (screen_h - panel_h) / 2;
-        int button_h = panel_h * 10 / 100;
-        int first_y = panel_h * 20 / 100;
-        int step_y = panel_h * 14 / 100;
-        int rel_y = y - panel_y;
-        int action = -1, i;
-        if (x < screen_w * 7 / 100 || x > screen_w * 93 / 100) return;
-        for (i = 0; i < 5; i++) {
-            int row_y = first_y + i * step_y;
-            if (rel_y >= row_y && rel_y < row_y + button_h) { action = i; break; }
-        }
-        if (action == 0) {
-            int saved = save_state_to_disk() == 0;
-            snprintf(game_menu_status, sizeof(game_menu_status), saved ? "STATE SAVED" : "SAVE FAILED");
-            draw_game_menu();
-        } else if (action == 1) {
-            int loaded = load_state_from_disk() == 0;
-            snprintf(game_menu_status, sizeof(game_menu_status), loaded ? "STATE LOADED" : "LOAD FAILED");
-            if (loaded) render_game(1);
-            draw_game_menu();
-        } else if (action == 2) {
+        int panel_h = screen_h * 90 / 100;
+        int button_h = panel_h / 12;
+        int rel_y = y - screen_h * 5 / 100;
+        int first_y = panel_h / 14, step = panel_h / 9;
+        int resume_y = first_y;
+        int save_y = first_y + step;
+        int load_y = first_y + step * 2;
+        int slot_y = first_y + step * 3;
+        int audio_y = first_y + step * 4;
+        int refresh_y = first_y + step * 5;
+        int library_y = first_y + step * 6;
+        int quit_y = first_y + step * 7;
+        if (x < screen_w * 5 / 100 || x > screen_w * 95 / 100) return;
+        if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0;
             paused = 0;
-            game_menu_status[0] = '\0';
             draw_game_ui();
             render_game(1);
-            fprintf(stderr, "NES: in-game menu action=resume\\n");
-        } else if (action == 3) {
-            fprintf(stderr, "NES: in-game menu action=back-to-library\\n");
+            fprintf(stderr, "NES: in-game menu action=resume\n");
+        } else if (rel_y >= save_y && rel_y < save_y + button_h) {
+            save_state_action(0);
+        } else if (rel_y >= load_y && rel_y < load_y + button_h) {
+            save_state_action(1);
+        } else if (rel_y >= slot_y && rel_y < slot_y + button_h) {
+            current_save_slot = current_save_slot % KINDLEHF_SAVE_SLOT_COUNT + 1u;
+            draw_game_menu();
+        } else if (rel_y >= audio_y && rel_y < audio_y + button_h) {
+            audio_enabled = !audio_enabled;
+            if (audio_enabled) start_game_audio();
+            else audio_output_stop();
+            fprintf(stderr, "KindleHF: Bluetooth audio %s\n", audio_enabled ? "enabled" : "disabled");
+            draw_game_menu();
+        } else if (rel_y >= refresh_y && rel_y < refresh_y + button_h) {
+            display_refresh_mode = display_refresh_mode == DISPLAY_REFRESH_FAST
+                                       ? DISPLAY_REFRESH_CLEAN : DISPLAY_REFRESH_FAST;
+            fprintf(stderr, "KindleHF: display refresh mode=%s waveform=%s batch=%u frames\n",
+                    display_refresh_name(),
+                    display_refresh_mode == DISPLAY_REFRESH_FAST ? "GC16_FAST" : "GC16_FLASH",
+                    display_batch_frame_count());
+            draw_game_menu();
+        } else if (rel_y >= library_y && rel_y < library_y + button_h) {
+            fprintf(stderr, "NES: in-game menu action=back-to-library\n");
             exit_game();
-        } else if (action == 4) {
-            fprintf(stderr, "NES: in-game menu action=quit-emulator\\n");
+        } else if (rel_y >= quit_y && rel_y < quit_y + button_h) {
+            fprintf(stderr, "NES: in-game menu action=quit-emulator\n");
             quitting = 1;
             exit_game();
         }
@@ -957,6 +1002,13 @@ static gboolean game_tick(gpointer user_data) {
     (void)user_data;
     if (quitting || !in_game) return FALSE;
     poll_touch();
+    audio_output_poll();
+    if (audio_enabled && !audio_output_is_active()) {
+        audio_enabled = 0;
+        audio_output_stop();
+        fprintf(stderr, "KindleHF: audio output stopped after a playback error\n");
+        fflush(stderr);
+    }
     if (quitting || !in_game) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
@@ -965,7 +1017,7 @@ static gboolean game_tick(gpointer user_data) {
     now = monotonic_ns();
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
     batch_start = now;
-    for (i = 0; i < DISPLAY_BATCH_FRAMES && in_game && !paused && !quitting; i++) {
+    for (i = 0; i < (int)display_batch_frame_count() && in_game && !paused && !quitting; i++) {
         uint64_t frame_ns;
         if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
         else if (active_system == SYSTEM_SNES) {
@@ -1007,7 +1059,7 @@ static gboolean begin_game_display(gpointer user_data) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
     }
-    for (i = 0; i < DISPLAY_BATCH_FRAMES; i++) {
+    for (i = 0; i < (int)display_batch_frame_count(); i++) {
         uint64_t frame_ns = 0;
         if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
         else if (active_system == SYSTEM_SNES && snes_core_run_frame()) frame_ns = snes_core_frame_time_ns();
@@ -1069,7 +1121,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
                                     GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
-                                    "Pair Bluetooth headphones in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before playing. Game audio is routed through the Kindle firmware. Use MENU for Save State, Load State, Resume, Back to Library, or Quit Emulator.");
+                                    "Bluetooth audio is supported through the Kindle firmware. First pair headphones or a speaker in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices, then open a game. During gameplay, tap MENU and choose BLUETOOTH AUDIO ON/OFF. Pairing and volume are managed by Kindle Settings; KindleHF does not scan or pair devices itself.");
     gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
@@ -1084,7 +1136,7 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
     GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\nNES + SNES\\n\\nPair Bluetooth headphones in Kindle Settings, then tap Open Game.");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\n\nTap Open Game to choose a .nes or SNES ROM.");
     gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
@@ -1253,7 +1305,7 @@ int main(int argc, char **argv) {
             if (open_touch_device() < 0) {
                 unload_game_core();
                 in_game = 0;
-                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\\n");
+                fprintf(stderr, "KindleHF: touchscreen discovery failed; game launch cancelled\n");
                 fflush(stderr);
                 show_plain_error_dialog(GTK_WINDOW(main_window),
                                         "Touch input was not found. The game cannot start.");
