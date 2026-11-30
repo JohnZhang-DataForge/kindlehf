@@ -389,6 +389,7 @@ void snes_core_unload(void) {
     g_frame_width = g_frame_height = 0;
     g_frame_pitch = 0;
     g_frame_time_ns = 16627700ULL;
+    g_sample_rate = 32040u;
 }
 
 int snes_core_run_frame(void) {
