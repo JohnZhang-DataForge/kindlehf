@@ -1,1 +1,1 @@
-Reserved for future battery-backed cartridge save data. The initial frontend does not yet persist SRAM or save states.\n
+KindleHF stores one quick save state per ROM in this directory. Use MENU > SAVE STATE and MENU > LOAD STATE during gameplay. Save states are separate from cartridge battery-backed SRAM files and are tied to the ROM path, emulator system, and save-state format version. Incompatible emulator/core upgrades may require a new save.
