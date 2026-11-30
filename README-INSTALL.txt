@@ -1,7 +1,7 @@
 KINDLEHF EMULATOR — INSTALLATION
 =================================
 
-VERSION 0.2.0 — NES + SNES SUPPORT PREVIEW
+DEVELOPMENT BUILD — NES + SNES + BLUETOOTH AUDIO
 ------------------------------------------
 
 TARGET
@@ -47,8 +47,13 @@ NES gameplay:
 - A/B: lower-right.
 - SELECT/START: lower middle.
 - BACK: upper-left, returns to the emulator window.
-- MENU: top center; opens Save State / Load State / Resume / Back to Library / Quit Emulator.
+- MENU: top center; opens Resume, Save State, Load State, Change Slot, Bluetooth Audio, Refresh Mode, Back to Library, and Quit Emulator.
 - PAUSE/RESUME: upper-right.
+- MENU > SAVE STATE SLOT: saves the current game into the selected slot.
+- MENU > LOAD STATE SLOT: restores the selected slot.
+- MENU > CHANGE SLOT: cycles between slots 1, 2, and 3.
+- MENU > BLUETOOTH AUDIO ON/OFF: toggles game sound output to a paired Bluetooth headset or speaker.
+- MENU > REFRESH: cycles FAST GC16_FAST and CLEAN GC16. Fast GC16_FAST submits frames more often and favors responsiveness, but can leave more ghosting and rougher grayscale transitions. Clean GC16 is slower but reduces ghosting.
 
 SNES gameplay:
 - D-pad: lower-left.
@@ -58,24 +63,16 @@ SNES gameplay:
 - SELECT/START: lower middle.
 - BACK, MENU, and PAUSE/RESUME use the same top-bar positions as NES.
 
-SAVE STATES
------------
-- Tap MENU, then SAVE STATE to write the current game state.
-- Tap MENU, then LOAD STATE to restore the most recent quick-save for that ROM.
-- One quick-save slot is kept per ROM under /mnt/us/nes/saves/.
-- Save files are checked against the ROM path, emulator system, and save-state format version. Incompatible core upgrades may require a new save.
-- Save states are separate from cartridge battery-backed SRAM saves.
-
 The current Kindle reports one multitouch slot, so simultaneous multi-finger button combinations may not be supported.
 
 NOTES AND LIMITATIONS
 ---------------------
-- Pair Bluetooth headphones or speakers in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before launching a game. KindleHF uses the firmware audio output; it does not pair devices itself.
-- Audio is streamed through the Kindle firmware GStreamer mixersink. If no Bluetooth audio device is connected or the firmware audio plugin is unavailable, the game continues silently and the reason is logged in nes/nes.log.
-- SNES battery-backed SRAM persistence is separate from save states and is not yet implemented or validated.
+- Bluetooth audio uses the Kindle firmware GStreamer `mixersink`. Pair headphones or a speaker in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before launching a game. KindleHF does not pair devices itself; Bluetooth volume is controlled by Kindle settings.
+- Three save-state slots are supported per ROM for both NES and SNES. Files are stored in `/mnt/us/nes/saves/`; each slot is tied to the ROM contents by CRC32.
+- Save states capture emulator memory and CPU/device state. They are not the same as battery-backed SRAM saves.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
-- E-ink refreshes are batched; the display does not update at 60 FPS.
+- E-ink refreshes are batched; the display does not update at 60 FPS. Fast GC16_FAST reduces the software-side frame batching delay, but the physical panel refresh remains limited by its waveform and controller.
 - Cross-compilation and host tests do not replace testing on a physical Kindle.
 
 TROUBLESHOOTING
@@ -97,9 +94,6 @@ Touch controls are visible but do not respond:
 
 Cannot leave a game:
   Tap BACK in the upper-left to return to the emulator window. Tap MENU in the top center, then choose BACK TO LIBRARY or QUIT EMULATOR. PAUSE/RESUME is in the upper-right; it does not exit the game.
-
-No Bluetooth audio:
-  Pair and connect the headphones in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before starting a game. Inspect nes/nes.log for GStreamer or mixersink errors.
 
 ROM does not appear:
   Confirm that the file has one of the supported extensions above and is somewhere under /mnt/us. Browse into its containing folder. Hidden files and symbolic links are intentionally omitted.
