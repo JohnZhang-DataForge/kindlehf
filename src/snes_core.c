@@ -33,11 +33,11 @@ typedef struct {
     bool (*load_game)(const struct retro_game_info *);
     void (*unload_game)(void);
     void (*run)(void);
-    void (*get_av_info)(struct retro_system_av_info *);
-    void (*set_controller_port_device)(unsigned, unsigned);
     size_t (*serialize_size)(void);
     bool (*serialize)(void *, size_t);
     bool (*unserialize)(const void *, size_t);
+    void (*get_av_info)(struct retro_system_av_info *);
+    void (*set_controller_port_device)(unsigned, unsigned);
     int initialized;
     int game_loaded;
     enum retro_pixel_format pixel_format;
@@ -50,7 +50,7 @@ static unsigned g_frame_width, g_frame_height;
 static size_t g_frame_pitch;
 static int g_frame_valid;
 static uint64_t g_frame_time_ns = 16627700ULL;
-static unsigned g_sample_rate = 32040u;
+static unsigned g_sample_rate = 32000u;
 
 static void set_error(char *error, size_t error_size, const char *format, ...) {
     va_list ap;
@@ -126,12 +126,12 @@ static void snes_video_refresh(const void *data, unsigned width,
 }
 
 static void snes_audio_sample(int16_t left, int16_t right) {
-    const int16_t sample[2] = { left, right };
-    audio_output_push_stereo(sample, 1);
+    const int16_t frame[2] = { left, right };
+    audio_output_write_stereo_s16(frame, 1);
 }
 
 static size_t snes_audio_sample_batch(const int16_t *data, size_t frames) {
-    audio_output_push_stereo(data, frames);
+    audio_output_write_stereo_s16(data, frames);
     return frames;
 }
 
@@ -317,11 +317,11 @@ int snes_core_load(const char *core_path, const char *rom_path,
     LOAD_CORE_SYMBOL(load_game, "retro_load_game");
     LOAD_CORE_SYMBOL(unload_game, "retro_unload_game");
     LOAD_CORE_SYMBOL(run, "retro_run");
-    LOAD_CORE_SYMBOL(get_av_info, "retro_get_system_av_info");
-    LOAD_CORE_SYMBOL(set_controller_port_device, "retro_set_controller_port_device");
     LOAD_CORE_SYMBOL(serialize_size, "retro_serialize_size");
     LOAD_CORE_SYMBOL(serialize, "retro_serialize");
     LOAD_CORE_SYMBOL(unserialize, "retro_unserialize");
+    LOAD_CORE_SYMBOL(get_av_info, "retro_get_system_av_info");
+    LOAD_CORE_SYMBOL(set_controller_port_device, "retro_set_controller_port_device");
 
     if (g_core.api_version() != RETRO_API_VERSION) {
         set_error(error, error_size, "SNES core API mismatch (expected %u, got %u).",
@@ -357,21 +357,21 @@ int snes_core_load(const char *core_path, const char *rom_path,
 
     memset(&av, 0, sizeof(av));
     g_core.get_av_info(&av);
-    if (av.timing.sample_rate >= 8000.0 && av.timing.sample_rate <= 96000.0)
-        g_sample_rate = (unsigned)(av.timing.sample_rate + 0.5);
-    else
-        g_sample_rate = 32040u;
     if (av.timing.fps >= 1.0 && av.timing.fps <= 120.0)
         g_frame_time_ns = (uint64_t)(1000000000.0 / av.timing.fps);
     else
         g_frame_time_ns = 16627700ULL;
+    if (av.timing.sample_rate >= 8000.0 && av.timing.sample_rate <= 96000.0)
+        g_sample_rate = (unsigned)(av.timing.sample_rate + 0.5);
+    else
+        g_sample_rate = 32000u;
 
     g_buttons = 0;
     g_frame_valid = 0;
     g_frame_width = g_frame_height = 0;
     g_frame_pitch = 0;
-    fprintf(stderr, "SNES: loaded %s (%lu bytes), fps=%.3f, frame=%lluns\n",
-            rom_path, (unsigned long)rom_size, av.timing.fps,
+    fprintf(stderr, "SNES: loaded %s (%lu bytes), fps=%.3f, sample_rate=%u Hz, frame=%lluns\n",
+            rom_path, (unsigned long)rom_size, av.timing.fps, g_sample_rate,
             (unsigned long long)g_frame_time_ns);
     fflush(stderr);
     return 0;
@@ -389,7 +389,7 @@ void snes_core_unload(void) {
     g_frame_width = g_frame_height = 0;
     g_frame_pitch = 0;
     g_frame_time_ns = 16627700ULL;
-    g_sample_rate = 32040u;
+    g_sample_rate = 32000u;
 }
 
 int snes_core_run_frame(void) {
@@ -415,22 +415,30 @@ uint64_t snes_core_frame_time_ns(void) {
     return g_frame_time_ns;
 }
 
-
 unsigned snes_core_sample_rate(void) {
     return g_sample_rate;
 }
 
-size_t snes_core_serialize_size(void) {
-    if (!g_core.game_loaded || !g_core.serialize_size) return 0;
-    return g_core.serialize_size();
+int snes_core_serialize_size(size_t *size_out) {
+    size_t size;
+    if (!size_out || !g_core.game_loaded || !g_core.serialize_size) return -1;
+    size = g_core.serialize_size();
+    if (!size || size > 64u * 1024u * 1024u) return -1;
+    *size_out = size;
+    return 0;
 }
 
 int snes_core_serialize(void *data, size_t size) {
-    if (!g_core.game_loaded || !g_core.serialize || !data) return -1;
+    size_t required;
+    if (!data || snes_core_serialize_size(&required) != 0 || size != required ||
+        !g_core.serialize) return -1;
     return g_core.serialize(data, size) ? 0 : -1;
 }
 
 int snes_core_unserialize(const void *data, size_t size) {
-    if (!g_core.game_loaded || !g_core.unserialize || !data) return -1;
+    size_t required;
+    if (!data || snes_core_serialize_size(&required) != 0 || size != required ||
+        !g_core.unserialize) return -1;
+    g_buttons = 0;
     return g_core.unserialize(data, size) ? 0 : -1;
 }
