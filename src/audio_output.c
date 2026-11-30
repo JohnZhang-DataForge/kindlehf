@@ -58,7 +58,6 @@ static int load_gstreamer(int *is_010) {
     };
     gst_init_fn gst_init_ptr = NULL;
     gst_parse_launch_fn parse_ptr = NULL;
-    const char *const *names;
     int i, argc = 0;
 
     for (i = 0; names_010[i] && !g_gst; i++) g_gst = dlopen(names_010[i], RTLD_NOW | RTLD_GLOBAL);
@@ -82,8 +81,6 @@ static int load_gstreamer(int *is_010) {
     setenv("GST_PLUGIN_SYSTEM_PATH", "/usr/lib/gstreamer-0.10:/usr/lib/gstreamer-1.0", 0);
     gst_init_ptr(&argc, NULL);
 
-    /* Keep the function pointer lookup local to this initialization. */
-    (void)names;
     {
         char description[768];
         void *error = NULL;
@@ -173,7 +170,13 @@ static void *audio_writer_main(void *unused) {
             stopping = g_stopping;
             pthread_mutex_unlock(&g_lock);
         }
-        if (fd < 0) continue;
+        if (fd < 0) {
+            pthread_mutex_lock(&g_lock);
+            stopping = g_stopping;
+            pthread_mutex_unlock(&g_lock);
+            if (stopping) break;
+            continue;
+        }
 
         {
             size_t offset = 0;
