@@ -465,7 +465,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
         return -1;
     }
     snprintf(active_rom_path, sizeof(active_rom_path), "%s", path);
-    game_menu_status[0] = ' ';
+    game_menu_status[0] = 0;
     in_game = 1;
     paused = 0;
     menu_open = 0;
