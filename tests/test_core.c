@@ -12,6 +12,8 @@ int main(int argc, char **argv) {
     uint64_t frame_ns;
     uint32_t pixel;
     uint8_t buttons = XNES_JOYSTICK_A | XNES_JOYSTICK_RIGHT;
+    struct xnes_state_t *state;
+    unsigned frame_before;
 
     assert(argc == 2);
     f = fopen(argv[1], "rb");
@@ -37,12 +39,22 @@ int main(int argc, char **argv) {
     pixel = xnes_get_pixel(ctx, 0, 0);
     (void)pixel;
 
+    state = xnes_state_alloc(ctx, 1);
+    assert(state != NULL);
+    frame_before = ctx->ppu.frame;
+    xnes_state_push(state);
+    (void)xnes_step_frame(ctx);
+    assert(ctx->ppu.frame != frame_before);
+    xnes_state_pop(state);
+    assert(ctx->ppu.frame == frame_before);
+    xnes_state_free(state);
+
     xnes_controller_joystick_p1(&ctx->ctl, buttons, 0);
     assert((ctx->ctl.joystick.p1.key & buttons) == buttons);
     xnes_controller_joystick_p1(&ctx->ctl, 0, buttons);
     assert((ctx->ctl.joystick.p1.key & buttons) == 0);
 
     xnes_ctx_free(ctx);
-    puts("PASS: iNES mapper-0 load, frame step, pixel read, controller press/release, cleanup");
+    puts("PASS: iNES load/frame, controller, save-state restore, cleanup");
     return 0;
 }
