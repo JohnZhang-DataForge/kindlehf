@@ -53,6 +53,8 @@ static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window;
 static int picker_requested;
 static int in_game, paused, menu_open;
+static int game_message_open, game_message_restore_paused;
+static char game_message_text[256];
 static int audio_enabled = 1;
 enum DisplayRefreshMode { DISPLAY_REFRESH_FAST, DISPLAY_REFRESH_CLEAN };
 static enum DisplayRefreshMode display_refresh_mode = DISPLAY_REFRESH_FAST;
@@ -348,6 +350,8 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
     in_game = 1;
     paused = 0;
     menu_open = 0;
+    game_message_open = 0;
+    game_message_text[0] = '\0';
     start_game_audio();
     return 0;
 }
@@ -357,8 +361,32 @@ static void show_plain_error_dialog(GtkWindow *parent, const char *message) {
     GtkWidget *label;
     GtkWidget *area;
 
-    dialog = gtk_dialog_new_with_buttons("NES Emulator", parent, GTK_DIALOG_DESTROY_WITH_PARENT,
-                                         "OK", GTK_RESPONSE_OK, NULL);
+    /*
+     * While a game is running, poll_touch() owns the Kindle evdev device.
+     * GTK never receives those touch events, so a GTK OK button cannot be
+     * activated. Render an in-game modal using the same touch path instead.
+     */
+    if (in_game && touch.fd >= 0) {
+        game_message_restore_paused = paused;
+        game_message_open = 1;
+        paused = 1;
+        release_controller();
+        snprintf(game_message_text, sizeof(game_message_text), "%s",
+                 message ? message : "Unknown error");
+        if (menu_open) draw_game_menu();
+        else {
+            draw_game_ui();
+            render_game(1);
+        }
+        draw_game_message();
+        fprintf(stderr, "KindleHF: in-game message opened; tap anywhere to close\n");
+        fflush(stderr);
+        return;
+    }
+
+    dialog = gtk_dialog_new_with_buttons("KindleHF", parent, GTK_DIALOG_DESTROY_WITH_PARENT,
+                                         "CLOSE", GTK_RESPONSE_CLOSE, NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     label = gtk_label_new(message ? message : "Unknown error");
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
@@ -422,6 +450,7 @@ static void draw_game_ui(void) {
 
 static void show_plain_error_dialog(GtkWindow *parent, const char *message);
 static void draw_game_menu(void);
+static void draw_game_message(void);
 
 static int transfer_game_state(int load, char *message, size_t message_size) {
     char path[1024], error[192] = {0};
@@ -509,7 +538,6 @@ static void save_state_action(int load) {
     char message[256];
     (void)transfer_game_state(load, message, sizeof(message));
     show_plain_error_dialog(GTK_WINDOW(main_window), message);
-    draw_game_menu();
 }
 
 static const char *display_refresh_name(void) {
@@ -591,6 +619,55 @@ static void draw_game_menu(void) {
     rect(panel, pw, ph, 24, y_quit, bw, bh, 0);
     center_text(panel, pw, ph, y_quit + bh/2 - 7, "QUIT EMULATOR", 2, 0);
 
+    show_raw(panel, pw, ph, px, py, WFM_GC16);
+    free(panel);
+}
+
+static void draw_game_message(void) {
+    int pw = screen_w * 86 / 100;
+    int ph = screen_h * 34 / 100;
+    int px = (screen_w - pw) / 2;
+    int py = (screen_h - ph) / 2;
+    int max_chars = (pw - 36) / 12;
+    int line_y = 70;
+    const char *cursor = game_message_text;
+    uint8_t *panel;
+    int line;
+
+    if (max_chars < 12) max_chars = 12;
+    if (max_chars > 42) max_chars = 42;
+    panel = (uint8_t *)malloc((size_t)pw * ph);
+    if (!panel) return;
+    memset(panel, 255, (size_t)pw * ph);
+    rect(panel, pw, ph, 0, 0, pw, ph, 0);
+    center_text(panel, pw, ph, 22, "KINDLEHF MESSAGE", 2, 0);
+
+    for (line = 0; line < 4 && *cursor; line++) {
+        char text_line[48];
+        int length = 0, last_space = -1;
+        while (cursor[length] && cursor[length] != '\n' && length < max_chars) {
+            if (cursor[length] == ' ') last_space = length;
+            length++;
+        }
+        if (cursor[length] && cursor[length] != '\n' && last_space > 0) {
+            length = last_space;
+        }
+        if (length == 0 && *cursor) {
+            text_line[0] = *cursor++;
+            length = 1;
+        } else {
+            memcpy(text_line, cursor, (size_t)length);
+            cursor += length;
+            while (*cursor == ' ') cursor++;
+        }
+        text_line[length] = '\0';
+        draw_text(panel, pw, ph, 18, line_y + line * 25, text_line, 2, 0);
+        if (*cursor == '\n') cursor++;
+    }
+
+    fill_rect(panel, pw, ph, 18, ph - 52, pw - 36, 34, 224);
+    rect(panel, pw, ph, 18, ph - 52, pw - 36, 34, 0);
+    center_text(panel, pw, ph, ph - 43, "TAP ANYWHERE TO CLOSE", 1, 0);
     show_raw(panel, pw, ph, px, py, WFM_GC16);
     free(panel);
 }
@@ -816,6 +893,8 @@ static void exit_game(void) {
     in_game = 0;
     paused = 0;
     menu_open = 0;
+    game_message_open = 0;
+    game_message_text[0] = '\0';
     if (touch.fd >= 0) { close(touch.fd); touch.fd = -1; }
     touch.was_active = 0;
     fprintf(stderr, "KindleHF: game stopped; returning to launcher window\n");
@@ -825,6 +904,21 @@ static void exit_game(void) {
 
 static void process_touch_point(int x, int y) {
     if (!in_game) return;
+
+    if (game_message_open) {
+        game_message_open = 0;
+        game_message_text[0] = '\0';
+        paused = game_message_restore_paused;
+        release_controller();
+        if (menu_open) draw_game_menu();
+        else {
+            draw_game_ui();
+            render_game(1);
+        }
+        fprintf(stderr, "KindleHF: in-game message dismissed by touchscreen\n");
+        fflush(stderr);
+        return;
+    }
 
     if (menu_open) {
         int panel_h = screen_h * 90 / 100;
@@ -960,7 +1054,7 @@ static void poll_touch(void) {
                 if (touch.mirror_y) y = screen_h - 1 - y;
                 if (!any_active) { first_x = x; first_y = y; }
                 any_active = 1;
-                if (in_game && !menu_open) combined_mask |= game_mask_at(x, y);
+                if (in_game && !menu_open && !game_message_open) combined_mask |= game_mask_at(x, y);
             }
             if (touch_debug_reports < 32) {
                 fprintf(stderr, "KindleHF: touch report active=%d x=%d y=%d mask=0x%04x previous=%d in_game=%d menu=%d\n",
