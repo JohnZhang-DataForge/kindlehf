@@ -57,7 +57,7 @@ jobs:
             -o build/host/mock_snes_core.so
           gcc -std=gnu11 -O2 -Wall -Wextra \
             -Ivendor/snes9x/libretro -Isrc \
-            src/snes_core.c tests/test_snes_core.c -ldl \
+            src/snes_core.c src/audio_output.c tests/test_snes_core.c -ldl -lpthread \
             -o build/host/test_snes_core
           build/host/test_snes_core build/host/mock_snes_core.so
           gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
