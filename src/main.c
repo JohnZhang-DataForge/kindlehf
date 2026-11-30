@@ -541,23 +541,27 @@ static void draw_game_ui(void) {
 }
 
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 48 / 100;
+    static const char *labels[] = {
+        "SAVE STATE", "LOAD STATE", "RESUME", "BACK TO LIBRARY", "QUIT EMULATOR"
+    };
+    int pw = screen_w * 86 / 100, ph = screen_h * 74 / 100;
     int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
-    int bw = pw - 48, bh = ph / 6;
+    int bw = pw - 40, bh = ph * 10 / 100;
+    int first_y = ph * 20 / 100, step_y = ph * 14 / 100;
+    int i;
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
     rect(panel, pw, ph, 0, 0, pw, ph, 0);
-    center_text(panel, pw, ph, 24, "GAME OPTIONS", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/4, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/4, bw, bh, 0);
-    center_text(panel, pw, ph, ph/4 + bh/2 - 7, "RESUME", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, ph/2 + bh/2 - 15, "BACK TO LIBRARY", 2, 0);
-    fill_rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, (ph*3)/4 + bh/2 - 15, "QUIT EMULATOR", 2, 0);
+    center_text(panel, pw, ph, 20, "GAME OPTIONS", 2, 0);
+    for (i = 0; i < 5; i++) {
+        int y = first_y + i * step_y;
+        fill_rect(panel, pw, ph, 20, y, bw, bh, 230);
+        rect(panel, pw, ph, 20, y, bw, bh, 0);
+        center_text(panel, pw, ph, y + bh/2 - 7, labels[i], 2, 0);
+    }
+    if (game_menu_status[0])
+        center_text(panel, pw, ph, ph - 34, game_menu_status, 1, 0);
     show_raw(panel, pw, ph, px, py, WFM_GC16);
     free(panel);
 }
@@ -766,6 +770,8 @@ static int scale_axis(int v, int minv, int maxv, int outmax) {
 }
 
 static void unload_game_core(void) {
+    audio_output_stop();
+    active_rom_path[0] = '\0';
     if (active_system == SYSTEM_NES && nes) xnes_ctx_free(nes);
     else if (active_system == SYSTEM_SNES) snes_core_unload();
     nes = NULL;
@@ -788,23 +794,38 @@ static void process_touch_point(int x, int y) {
     if (!in_game) return;
 
     if (menu_open) {
-        int panel_h = screen_h * 48 / 100;
-        int button_h = panel_h / 6;
-        int rel_y = y - screen_h * 26 / 100;
-        int resume_y = panel_h / 4;
-        int library_y = panel_h / 2 - 8;
-        int quit_y = (panel_h * 3) / 4 - 8;
-        if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
-        if (rel_y >= resume_y && rel_y < resume_y + button_h) {
+        int panel_h = screen_h * 74 / 100;
+        int panel_y = (screen_h - panel_h) / 2;
+        int button_h = panel_h * 10 / 100;
+        int first_y = panel_h * 20 / 100;
+        int step_y = panel_h * 14 / 100;
+        int rel_y = y - panel_y;
+        int action = -1, i;
+        if (x < screen_w * 7 / 100 || x > screen_w * 93 / 100) return;
+        for (i = 0; i < 5; i++) {
+            int row_y = first_y + i * step_y;
+            if (rel_y >= row_y && rel_y < row_y + button_h) { action = i; break; }
+        }
+        if (action == 0) {
+            int saved = save_state_to_disk() == 0;
+            snprintf(game_menu_status, sizeof(game_menu_status), saved ? "STATE SAVED" : "SAVE FAILED");
+            draw_game_menu();
+        } else if (action == 1) {
+            int loaded = load_state_from_disk() == 0;
+            snprintf(game_menu_status, sizeof(game_menu_status), loaded ? "STATE LOADED" : "LOAD FAILED");
+            if (loaded) render_game(1);
+            draw_game_menu();
+        } else if (action == 2) {
             menu_open = 0;
             paused = 0;
+            game_menu_status[0] = '\0';
             draw_game_ui();
             render_game(1);
             fprintf(stderr, "NES: in-game menu action=resume\\n");
-        } else if (rel_y >= library_y && rel_y < library_y + button_h) {
+        } else if (action == 3) {
             fprintf(stderr, "NES: in-game menu action=back-to-library\\n");
             exit_game();
-        } else if (rel_y >= quit_y && rel_y < quit_y + button_h) {
+        } else if (action == 4) {
             fprintf(stderr, "NES: in-game menu action=quit-emulator\\n");
             quitting = 1;
             exit_game();
@@ -1048,7 +1069,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
                                     GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
-                                    "Audio is disabled. Touch controls are shown on the game screen. Use MENU for Resume, Back to Library, or Quit Emulator.");
+                                    "Pair Bluetooth headphones in Kindle Settings > Wi-Fi & Bluetooth > Bluetooth Devices before playing. Game audio is routed through the Kindle firmware. Use MENU for Save State, Load State, Resume, Back to Library, or Quit Emulator.");
     gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
@@ -1063,7 +1084,7 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
     GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\n\\nTap Open Game to choose a .nes or SNES ROM.");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\nNES + SNES\\n\\nPair Bluetooth headphones in Kindle Settings, then tap Open Game.");
     gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
