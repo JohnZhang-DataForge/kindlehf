@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev
+            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev libgstreamer1.0-0 gstreamer1.0-plugins-base
 
       - name: Host-side NES/SNES core and controller tests
         run: |
@@ -45,6 +45,13 @@ jobs:
             -Ivendor/libxnes/src tests/test_core.c "${XNES_SOURCES[@]}" \
             -lm -o build/host/test_core
           build/host/test_core build/host/homebrew-mapper0.nes
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc -Ivendor/libxnes/src \
+            src/nes_state.c tests/test_nes_state.c "${XNES_SOURCES[@]}" \
+            -lm -o build/host/test_nes_state
+          build/host/test_nes_state build/host/homebrew-mapper0.nes
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
+            src/save_state.c tests/test_save_state.c -o build/host/test_save_state
+          build/host/test_save_state
           gcc -std=gnu11 -O2 -Wall -Wextra -Ivendor/libxnes/src \
             tests/test_mapper227.c "${XNES_SOURCES[@]}" -lm -o build/host/test_mapper227
           build/host/test_mapper227
@@ -64,6 +71,10 @@ jobs:
             src/framebuffer_blit.c tests/test_framebuffer_blit.c \
             -o build/host/test_framebuffer_blit
           build/host/test_framebuffer_blit
+          gcc -std=gnu11 -O2 -Wall -Wextra -Isrc \
+            src/audio_output.c tests/test_audio_output.c -ldl -lpthread \
+            -o build/host/test_audio_output
+          build/host/test_audio_output
           sh -n "documents/NES Emulator.sh"
 
       - name: Cross-compile and verify KindleHF executable
@@ -83,12 +94,12 @@ jobs:
           install -m 0755 "documents/NES Emulator.sh" "$PKG/documents/NES Emulator.sh"
           install -m 0755 dist/nes "$PKG/nes/bin/nes"
           install -m 0644 dist/snes9x_libretro.so "$PKG/nes/bin/snes9x_libretro.so"
+          install -m 0644 nes/saves/README.txt "$PKG/nes/saves/README.txt"
           cp README-INSTALL.txt "$PKG/README-INSTALL.txt"
           cp legal.md "$PKG/legal.md"
           cp COPYING LICENSE-NOTES.txt "$PKG/"
           cp THIRD_PARTY_LICENSES/libxnes-MIT.txt "$PKG/THIRD_PARTY_LICENSES/"
           cp THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt "$PKG/THIRD_PARTY_LICENSES/"
-          cp nes/saves/README.txt "$PKG/nes/saves/README.txt"
           cp dist/KindleHF-Source.tar.gz "$PKG/KindleHF-Source.tar.gz"
           (cd "$PKG" && zip -qr ../KindleHF-Install.zip .)
           (cd dist && sha256sum KindleHF-Install.zip KindleHF-Source.tar.gz nes snes9x_libretro.so > SHA256SUMS)
@@ -142,13 +153,15 @@ jobs:
           - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. Its license is included separately in the package.
 
           ### Validation
-          - Host CI runs the NES mapper/ROM compatibility tests, GTK2 picker test, and a mock-libretro SNES bridge test covering ROM load, input state, video callbacks, and frame timing.
+          - Host CI runs NES mapper/ROM compatibility tests, the GTK2 picker test, the mock-libretro SNES bridge, and a GStreamer fakesink audio-streaming test.
           - The cross-build verifies the ARMv7 hard-float/NEON ABI and checks that both binaries' runtime dependencies exist in the Kindle firmware sysroot.
-          - This build has not yet been validated on a physical Kindle. Real SNES ROM compatibility, touchscreen calibration, battery-save behavior, and performance remain device-test items.
+          - This build has not yet been validated on a physical Kindle. Bluetooth playback, real SNES ROM compatibility, touchscreen calibration, battery-save behavior, and performance remain device-test items.
 
           ### Current limitations
-          - Audio is disabled.
-          - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
+          - Bluetooth devices must be paired in Kindle Settings; the emulator does not scan or pair them.
+          - Actual Bluetooth playback and reconnect behavior still require physical Kindle validation.
+          - Adds three persistent save-state slots per ROM for NES and SNES, with ROM identity checks and checksummed atomic writes.
+          - Battery-backed SRAM persistence is separate from save states and is not yet validated on a physical Kindle.
           - Snes9x core options are not exposed by the current frontend.
           - Not all NES mappers, SNES enhancement chips, or cartridge variants are guaranteed to work.
           EOF
