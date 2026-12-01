@@ -10,7 +10,7 @@ int nes_blit_gray8(uint8_t *framebuffer, size_t framebuffer_size,
                    const uint8_t *source, int source_width, int source_height,
                    int destination_x, int destination_y, int invert) {
     int64_t left, top, right, bottom;
-    int x, y;
+    int y;
 
     if (!framebuffer || !source || source_width <= 0 || source_height <= 0 ||
         stride == 0 || screen_width == 0 || screen_height == 0 ||
