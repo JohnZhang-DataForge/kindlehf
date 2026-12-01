@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     size_t pitch = 0;
     char error[256];
     FILE *rom;
-    uint64_t frame_ns;
+    uint64_t frame_ns, core_ns = 0, video_callback_ns = 0;
 
     if (argc != 2) {
         fprintf(stderr, "usage: test_snes_core mock-core.so\n");
@@ -33,6 +33,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SNES frame did not run\n");
         return 1;
     }
+    snes_core_get_last_timing(&core_ns, &video_callback_ns);
+    if (video_callback_ns == 0) {
+        fprintf(stderr, "SNES video callback timing was not recorded\n");
+        return 1;
+    }
     frame = snes_core_get_frame(&width, &height, &pitch);
     if (!frame || width != 256 || height != 224 || pitch != 256u * 4u ||
         frame[0] != 0x00ff0000u) {
@@ -42,6 +47,7 @@ int main(int argc, char **argv) {
     }
     snes_core_unload();
     remove("build/host/test.sfc");
-    puts("SNES libretro bridge smoke test: PASS");
+    printf("SNES libretro bridge smoke test: PASS (core=%llu ns video-copy=%llu ns)\n",
+           (unsigned long long)core_ns, (unsigned long long)video_callback_ns);
     return 0;
 }
