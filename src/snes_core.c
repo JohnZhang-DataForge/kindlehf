@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libretro.h>
 
@@ -46,6 +47,14 @@ static unsigned g_frame_width, g_frame_height;
 static size_t g_frame_pitch;
 static int g_frame_valid;
 static uint64_t g_frame_time_ns = 16627700ULL;
+static uint64_t g_video_callback_ns_total;
+static uint64_t g_last_core_ns, g_last_video_callback_ns;
+
+static uint64_t snes_monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 
 static void set_error(char *error, size_t error_size, const char *format, ...) {
     va_list ap;
@@ -69,8 +78,10 @@ static void snes_video_refresh(const void *data, unsigned width,
                                unsigned height, size_t pitch) {
     unsigned x, y;
     size_t bytes_per_pixel;
+    uint64_t callback_start_ns;
 
     if (!data) return;
+    callback_start_ns = snes_monotonic_ns();
     if (!width || !height || width > SNES_MAX_WIDTH || height > SNES_MAX_HEIGHT) {
         fprintf(stderr, "SNES: rejected video frame dimensions %ux%u\n", width, height);
         fflush(stderr);
@@ -118,6 +129,7 @@ static void snes_video_refresh(const void *data, unsigned width,
     g_frame_height = height;
     g_frame_pitch = (size_t)width * sizeof(uint32_t);
     g_frame_valid = 1;
+    g_video_callback_ns_total += snes_monotonic_ns() - callback_start_ns;
 }
 
 static void snes_audio_sample(int16_t left, int16_t right) {
@@ -358,6 +370,8 @@ int snes_core_load(const char *core_path, const char *rom_path,
     g_frame_valid = 0;
     g_frame_width = g_frame_height = 0;
     g_frame_pitch = 0;
+    g_video_callback_ns_total = 0;
+    g_last_core_ns = g_last_video_callback_ns = 0;
     fprintf(stderr, "SNES: loaded %s (%lu bytes), fps=%.3f, frame=%lluns\n",
             rom_path, (unsigned long)rom_size, av.timing.fps,
             (unsigned long long)g_frame_time_ns);
@@ -377,12 +391,26 @@ void snes_core_unload(void) {
     g_frame_width = g_frame_height = 0;
     g_frame_pitch = 0;
     g_frame_time_ns = 16627700ULL;
+    g_video_callback_ns_total = 0;
+    g_last_core_ns = g_last_video_callback_ns = 0;
 }
 
 int snes_core_run_frame(void) {
+    uint64_t run_start_ns, callback_start_total, run_elapsed_ns;
     if (!g_core.handle || !g_core.game_loaded || !g_core.run) return 0;
+    callback_start_total = g_video_callback_ns_total;
+    run_start_ns = snes_monotonic_ns();
     g_core.run();
+    run_elapsed_ns = snes_monotonic_ns() - run_start_ns;
+    g_last_video_callback_ns = g_video_callback_ns_total - callback_start_total;
+    g_last_core_ns = run_elapsed_ns > g_last_video_callback_ns ?
+        run_elapsed_ns - g_last_video_callback_ns : 0;
     return 1;
+}
+
+void snes_core_get_last_timing(uint64_t *core_ns, uint64_t *video_callback_ns) {
+    if (core_ns) *core_ns = g_last_core_ns;
+    if (video_callback_ns) *video_callback_ns = g_last_video_callback_ns;
 }
 
 void snes_core_set_buttons(uint16_t buttons) {
