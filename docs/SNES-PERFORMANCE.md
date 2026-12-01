@@ -25,7 +25,7 @@ These are architectural references, not code copied into KindleHF. The reference
 ## Changes in this optimization branch
 
 1. Precompute nearest-neighbor X/Y maps when source geometry or viewport dimensions change. The hot rendering loop no longer performs two coordinate divisions per output pixel.
-2. Replace per-pixel grayscale division by a 256-based integer approximation using weights 77/150/29. This retains the previous luminance weighting closely and preserves the existing 4x4 ordered dither and black/white output.
+2. Replace per-pixel grayscale division by a 256-based integer approximation using weights 77/151/28. This retains the previous luminance weighting closely and preserves the existing 4x4 ordered dither and black/white output.
 3. Keep first-frame diagnostic pixel statistics, but stop updating min/max/dark-pixel counters on every subsequent pixel.
 4. Change the default display batch from seven emulated frames to three. This raises the nominal update submission cadence from about 8.6 to about 20 per second. The batch is configurable from 1 through 7 with `KINDLEHF_DISPLAY_BATCH`; use 7 to compare the previous scheduling cadence and 1 to test the most aggressive cadence.
 5. Add timing instrumentation that separates `retro_run` execution from libretro video callback copying, scaling/dithering, framebuffer copy, and FBInk refresh submission.
