@@ -26,7 +26,9 @@
 #define BROWSE_ROOT_DEFAULT "/mnt/us"
 #define MAX_PATH_LEN 1024
 #define INPUT_SCAN_LIMIT 32
-#define DISPLAY_BATCH_FRAMES 7
+#define DISPLAY_BATCH_FRAMES_DEFAULT 3
+#define DISPLAY_BATCH_FRAMES_MAX 7
+#define SCALE_MAP_MAX_DIM 2048
 
 static int fbfd = FBFD_AUTO;
 static FBInkConfig fb_cfg;
@@ -49,6 +51,13 @@ static int in_game, paused, menu_open;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns;
+static unsigned display_batch_frames = DISPLAY_BATCH_FRAMES_DEFAULT;
+static uint16_t scale_x_map[SCALE_MAP_MAX_DIM], scale_y_map[SCALE_MAP_MAX_DIM];
+static int scale_map_width, scale_map_height, scale_map_source_width, scale_map_source_height;
+static uint64_t perf_core_ns, perf_video_callback_ns, perf_render_ns;
+static uint64_t perf_blit_ns, perf_refresh_ns, perf_window_start_ns;
+static unsigned perf_core_frames, perf_render_frames;
+static uint64_t monotonic_ns(void);
 
 #define MAX_TOUCH_POINTS 10
 struct TouchPoint {
@@ -157,19 +166,29 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
         fprintf(stderr, "NES: framebuffer is not mapped for 8-bpp output\n");
         return -1;
     }
-    if (nes_blit_gray8(fb_mem, fb_mem_len, fb_line_length, fb_xoffset, fb_yoffset,
-                       (uint32_t)screen_w, (uint32_t)screen_h, buf, w, h, x, y,
-                       fb_state.inverted_grayscale) < 0) {
-        fprintf(stderr, "NES: direct framebuffer copy failed: %s\n", strerror(errno));
-        fflush(stderr);
-        return -1;
+    {
+        uint64_t blit_start = monotonic_ns();
+        if (nes_blit_gray8(fb_mem, fb_mem_len, fb_line_length, fb_xoffset, fb_yoffset,
+                           (uint32_t)screen_w, (uint32_t)screen_h, buf, w, h, x, y,
+                           fb_state.inverted_grayscale) < 0) {
+            fprintf(stderr, "NES: direct framebuffer copy failed: %s\n", strerror(errno));
+            fflush(stderr);
+            return -1;
+        }
+        if (active_system == SYSTEM_SNES && waveform == WFM_A2)
+            perf_blit_ns += monotonic_ns() - blit_start;
     }
 
     /* FBInk's Kindle firmware build is MINIMAL and compiles image blitting out.
        Copy pixels ourselves, then ask FBInk only to submit the e-ink refresh. */
     cfg.is_flashing = false;
     cfg.wfm_mode = waveform;
-    rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
+    {
+        uint64_t refresh_start = monotonic_ns();
+        rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
+        if (active_system == SYSTEM_SNES && waveform == WFM_A2)
+            perf_refresh_ns += monotonic_ns() - refresh_start;
+    }
     if (rc < 0) {
         fprintf(stderr, "NES: framebuffer refresh failed (%d): %s\n", rc, strerror(errno));
         fflush(stderr);
@@ -289,6 +308,9 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
                     (error && error_size && error[0]) ? error : "unknown error");
             return -1;
         }
+        perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
+        perf_blit_ns = perf_refresh_ns = perf_window_start_ns = 0;
+        perf_core_frames = perf_render_frames = 0;
         active_system = SYSTEM_SNES;
     } else {
         if (error && error_size)
@@ -405,45 +427,98 @@ static void update_game_viewport(int source_width, int source_height) {
     game_x = (screen_w - game_w) / 2;
     game_y = 60 + (available_height - game_h) / 2;
 }
+
+/* Precompute nearest-neighbor coordinates only when the source geometry or
+ * viewport changes. This removes two integer divisions from every output
+ * pixel on the Cortex-A7 rendering path. */
+static int update_scaling_maps(unsigned source_width, unsigned source_height) {
+    int x, y;
+    if (game_w < 1 || game_h < 1 ||
+        game_w > SCALE_MAP_MAX_DIM || game_h > SCALE_MAP_MAX_DIM ||
+        source_width > UINT16_MAX || source_height > UINT16_MAX)
+        return 0;
+    if (scale_map_width != game_w || scale_map_height != game_h ||
+        scale_map_source_width != (int)source_width ||
+        scale_map_source_height != (int)source_height) {
+        for (x = 0; x < game_w; x++)
+            scale_x_map[x] = (uint16_t)(((uint64_t)(unsigned)x * source_width) / (unsigned)game_w);
+        for (y = 0; y < game_h; y++)
+            scale_y_map[y] = (uint16_t)(((uint64_t)(unsigned)y * source_height) / (unsigned)game_h);
+        scale_map_width = game_w;
+        scale_map_height = game_h;
+        scale_map_source_width = (int)source_width;
+        scale_map_source_height = (int)source_height;
+    }
+    return 1;
+}
+
 static void render_game(int full_refresh) {
-    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
+    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9}};
     static unsigned rendered_frames;
     const uint32_t *snes_frame = NULL;
     unsigned source_width = 256, source_height = 240;
     size_t source_pitch = 0;
     unsigned int min_gray = 255, max_gray = 0, dark_pixels = 0;
-    int x, y;
+    int x, y, collect_stats, have_maps;
+    uint64_t conversion_start_ns;
+
     if (active_system == SYSTEM_NES) { if (!nes) return; }
     else if (active_system == SYSTEM_SNES) {
         snes_frame = snes_core_get_frame(&source_width, &source_height, &source_pitch);
         if (!snes_frame) return;
     } else return;
+
     update_game_viewport((int)source_width, (int)source_height);
+    have_maps = update_scaling_maps(source_width, source_height);
+    collect_stats = rendered_frames < 3;
+    conversion_start_ns = monotonic_ns();
+
     for (y = 0; y < game_h; y++) {
-        unsigned sy = (unsigned)((uint64_t)y * source_height / (unsigned)game_h);
+        unsigned sy = have_maps ? scale_y_map[y] :
+            (unsigned)((uint64_t)(unsigned)y * source_height / (unsigned)game_h);
+        const uint32_t *snes_row = (active_system == SYSTEM_SNES) ?
+            snes_frame + (size_t)sy * (source_pitch / sizeof(uint32_t)) : NULL;
         for (x = 0; x < game_w; x++) {
-            unsigned sx = (unsigned)((uint64_t)x * source_width / (unsigned)game_w);
+            unsigned sx = have_maps ? scale_x_map[x] :
+                (unsigned)((uint64_t)(unsigned)x * source_width / (unsigned)game_w);
             uint32_t p;
-            if (active_system == SYSTEM_NES)
-                p = xnes_get_pixel(nes, (int)((uint64_t)x * 256u / (unsigned)game_w),
-                                   (int)((uint64_t)y * 240u / (unsigned)game_h));
-            else p = snes_frame[(size_t)sy * (source_pitch / sizeof(uint32_t)) + sx];
-            unsigned int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-            unsigned int gray = (r*30 + g*59 + b*11) / 100;
+            unsigned int r, g, b, gray;
             unsigned int threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
-            if (gray < min_gray) min_gray = gray;
-            if (gray > max_gray) max_gray = gray;
-            if (gray < 240) dark_pixels++;
-            game_buf[(size_t)y * game_w + x] = (gray > threshold) ? 255 : 0;
+
+            if (active_system == SYSTEM_NES)
+                p = xnes_get_pixel(nes, (int)sx, (int)sy);
+            else
+                p = snes_row[sx];
+
+            r = (p >> 16) & 255u;
+            g = (p >> 8) & 255u;
+            b = p & 255u;
+            /* 77/150/29 approximates the previous 30/59/11 weights on a
+             * 256 scale and avoids a per-pixel integer division. */
+            gray = (r * 77u + g * 150u + b * 29u + 128u) >> 8;
+
+            if (collect_stats) {
+                if (gray < min_gray) min_gray = gray;
+                if (gray > max_gray) max_gray = gray;
+                if (gray < 240u) dark_pixels++;
+            }
+            game_buf[(size_t)y * (size_t)game_w + (size_t)x] =
+                (gray > threshold) ? 255 : 0;
         }
     }
-    if (rendered_frames < 3) {
+
+    if (active_system == SYSTEM_SNES) {
+        perf_render_ns += monotonic_ns() - conversion_start_ns;
+        perf_render_frames++;
+    }
+    if (collect_stats) {
         fprintf(stderr, "KindleHF: rendered frame %u source=%ux%u viewport=%dx%d grayscale=%u..%u nonwhite=%u/%u\n",
                 rendered_frames + 1, source_width, source_height, game_w, game_h,
                 min_gray, max_gray, dark_pixels, (unsigned)(game_w * game_h));
         fflush(stderr);
     }
     rendered_frames++;
+
     if (full_refresh) {
         int row;
         for (row = 0; row < game_h; row++)
@@ -451,6 +526,7 @@ static void render_game(int full_refresh) {
                    game_buf + (size_t)row * game_w, (size_t)game_w);
         show_raw(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16);
     } else show_raw(game_buf, game_w, game_h, game_x, game_y, WFM_A2);
+
     if (paused && !menu_open) {
         uint8_t overlay[250 * 84];
         memset(overlay, 255, sizeof(overlay));
@@ -753,6 +829,49 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static void configure_display_batch(void) {
+    const char *value = getenv("KINDLEHF_DISPLAY_BATCH");
+    char *end = NULL;
+    long parsed;
+    if (!value || !*value) return;
+    errno = 0;
+    parsed = strtol(value, &end, 10);
+    if (errno == 0 && end != value && *end == '\0' &&
+        parsed >= 1 && parsed <= DISPLAY_BATCH_FRAMES_MAX) {
+        display_batch_frames = (unsigned)parsed;
+    } else {
+        fprintf(stderr, "KindleHF: ignoring invalid KINDLEHF_DISPLAY_BATCH=%s (valid range 1..%u)\n",
+                value, DISPLAY_BATCH_FRAMES_MAX);
+    }
+    fprintf(stderr, "KindleHF: display batch=%u emulated frames per update\n", display_batch_frames);
+    fflush(stderr);
+}
+
+static void report_snes_performance(void) {
+    uint64_t now, elapsed;
+    double emu_fps, display_fps;
+    if (perf_core_frames < 120 || !perf_window_start_ns) return;
+    now = monotonic_ns();
+    elapsed = now - perf_window_start_ns;
+    if (!elapsed) return;
+    emu_fps = (double)perf_core_frames * 1000000000.0 / (double)elapsed;
+    display_fps = (double)perf_render_frames * 1000000000.0 / (double)elapsed;
+    fprintf(stderr,
+            "SNES PERF: emu=%.2f fps display=%.2f fps core=%.3f ms/frame video-copy=%.3f ms/frame scale+dither=%.3f ms/display fb-copy=%.3f ms/display refresh-submit=%.3f ms/display batch=%u\n",
+            emu_fps, display_fps,
+            (double)perf_core_ns / (double)perf_core_frames / 1000000.0,
+            (double)perf_video_callback_ns / (double)perf_core_frames / 1000000.0,
+            perf_render_frames ? (double)perf_render_ns / (double)perf_render_frames / 1000000.0 : 0.0,
+            perf_render_frames ? (double)perf_blit_ns / (double)perf_render_frames / 1000000.0 : 0.0,
+            perf_render_frames ? (double)perf_refresh_ns / (double)perf_render_frames / 1000000.0 : 0.0,
+            display_batch_frames);
+    fflush(stderr);
+    perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
+    perf_blit_ns = perf_refresh_ns = 0;
+    perf_core_frames = perf_render_frames = 0;
+    perf_window_start_ns = now;
+}
+
 /*
  * Keep GTK's main loop alive while the NES core runs. The old implementation
  * ran a blocking while-loop plus nanosleep after the picker returned; that
@@ -773,16 +892,23 @@ static gboolean game_tick(gpointer user_data) {
     now = monotonic_ns();
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
     batch_start = now;
-    for (i = 0; i < DISPLAY_BATCH_FRAMES && in_game && !paused && !quitting; i++) {
+    for (i = 0; i < (int)display_batch_frames && in_game && !paused && !quitting; i++) {
         uint64_t frame_ns;
         if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
         else if (active_system == SYSTEM_SNES) {
+            uint64_t core_ns = 0, video_ns = 0;
+            uint64_t frame_start_ns = monotonic_ns();
             if (!snes_core_run_frame()) {
                 fprintf(stderr, "KindleHF: SNES frame execution failed\n");
                 fflush(stderr);
                 exit_game();
                 return FALSE;
             }
+            snes_core_get_last_timing(&core_ns, &video_ns);
+            if (!perf_window_start_ns) perf_window_start_ns = frame_start_ns;
+            perf_core_ns += core_ns;
+            perf_video_callback_ns += video_ns;
+            perf_core_frames++;
             frame_ns = snes_core_frame_time_ns();
         } else return FALSE;
         if (frame_ns == 0 || frame_ns > 50000000ULL) {
@@ -795,6 +921,7 @@ static gboolean game_tick(gpointer user_data) {
         poll_touch();
     }
     if (in_game && !paused && !quitting) render_game(0);
+    report_snes_performance();
     now = monotonic_ns();
     if (batch_ns == 0) batch_ns = 116666667ULL;
     next_game_update_ns = batch_start + batch_ns;
@@ -815,7 +942,7 @@ static gboolean begin_game_display(gpointer user_data) {
         if (gtk_main_level() > 0) gtk_main_quit();
         return FALSE;
     }
-    for (i = 0; i < DISPLAY_BATCH_FRAMES; i++) {
+    for (i = 0; i < (int)display_batch_frames; i++) {
         uint64_t frame_ns = 0;
         if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
         else if (active_system == SYSTEM_SNES && snes_core_run_frame()) frame_ns = snes_core_frame_time_ns();
@@ -930,6 +1057,7 @@ int main(int argc, char **argv) {
     const char *start_dir = (argc > 1) ? argv[1] : BROWSE_ROOT_DEFAULT;
     char resolved_start[MAX_PATH_LEN];
 
+    configure_display_batch();
     fprintf(stderr, "NES: starting native GTK2 frontend\n");
     fflush(stderr);
     if (!gtk_init_check(&argc, &argv)) {
