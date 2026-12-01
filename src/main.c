@@ -493,9 +493,9 @@ static void render_game(int full_refresh) {
             r = (p >> 16) & 255u;
             g = (p >> 8) & 255u;
             b = p & 255u;
-            /* 77/150/29 approximates the previous 30/59/11 weights on a
+            /* 77/151/28 approximates the previous 30/59/11 weights on a
              * 256 scale and avoids a per-pixel integer division. */
-            gray = (r * 77u + g * 150u + b * 29u + 128u) >> 8;
+            gray = (r * 77u + g * 151u + b * 28u) >> 8;
 
             if (collect_stats) {
                 if (gray < min_gray) min_gray = gray;
