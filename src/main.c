@@ -493,9 +493,14 @@ static void render_game(int full_refresh) {
             r = (p >> 16) & 255u;
             g = (p >> 8) & 255u;
             b = p & 255u;
-            /* 77/151/28 approximates the previous 30/59/11 weights on a
-             * 256 scale and avoids a per-pixel integer division. */
-            gray = (r * 77u + g * 151u + b * 28u) >> 8;
+            if (active_system == SYSTEM_SNES) {
+                /* 77/151/28 approximates the previous 30/59/11 weights on a
+                 * 256 scale and avoids a per-pixel integer division. */
+                gray = (r * 77u + g * 151u + b * 28u) >> 8;
+            } else {
+                /* Keep the established NES luminance conversion unchanged. */
+                gray = (r * 30u + g * 59u + b * 11u) / 100u;
+            }
 
             if (collect_stats) {
                 if (gray < min_gray) min_gray = gray;
