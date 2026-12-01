@@ -507,7 +507,7 @@ static void render_game(int full_refresh) {
         }
     }
 
-    if (active_system == SYSTEM_SNES) {
+    if (active_system == SYSTEM_SNES && !full_refresh) {
         perf_render_ns += monotonic_ns() - conversion_start_ns;
         perf_render_frames++;
     }
