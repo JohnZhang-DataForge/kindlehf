@@ -42,6 +42,7 @@ SNES PERF: emu=... fps display=... fps core=... ms/frame video-copy=... ms/frame
 
 - `emu`: completed emulated frames per wall-clock second.
 - `display`: rendered/submitted game frames per wall-clock second.
+- `process-cpu`: process CPU time divided by wall-clock time, expressed as a percentage (it can exceed 100% if multiple threads run concurrently).
 - `core`: time spent inside `retro_run`, excluding the measured video callback.
 - `video-copy`: time spent in the frontend's libretro video callback copying/converting the core frame.
 - `scale+dither`: frontend source scaling and grayscale/dither conversion time.
