@@ -55,7 +55,7 @@ static unsigned display_batch_frames = DISPLAY_BATCH_FRAMES_DEFAULT;
 static uint16_t scale_x_map[SCALE_MAP_MAX_DIM], scale_y_map[SCALE_MAP_MAX_DIM];
 static int scale_map_width, scale_map_height, scale_map_source_width, scale_map_source_height;
 static uint64_t perf_core_ns, perf_video_callback_ns, perf_render_ns;
-static uint64_t perf_blit_ns, perf_refresh_ns, perf_window_start_ns;
+static uint64_t perf_blit_ns, perf_refresh_ns, perf_window_start_ns, perf_cpu_start_ns;
 static unsigned perf_core_frames, perf_render_frames;
 static uint64_t monotonic_ns(void);
 
@@ -309,7 +309,7 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
             return -1;
         }
         perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
-        perf_blit_ns = perf_refresh_ns = perf_window_start_ns = 0;
+        perf_blit_ns = perf_refresh_ns = perf_window_start_ns = perf_cpu_start_ns = 0;
         perf_core_frames = perf_render_frames = 0;
         active_system = SYSTEM_SNES;
     } else {
@@ -829,6 +829,12 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static uint64_t process_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
 static void configure_display_batch(void) {
     const char *value = getenv("KINDLEHF_DISPLAY_BATCH");
     char *end = NULL;
@@ -848,17 +854,19 @@ static void configure_display_batch(void) {
 }
 
 static void report_snes_performance(void) {
-    uint64_t now, elapsed;
-    double emu_fps, display_fps;
+    uint64_t now, elapsed, cpu_elapsed;
+    double emu_fps, display_fps, cpu_percent;
     if (perf_core_frames < 120 || !perf_window_start_ns) return;
     now = monotonic_ns();
     elapsed = now - perf_window_start_ns;
     if (!elapsed) return;
     emu_fps = (double)perf_core_frames * 1000000000.0 / (double)elapsed;
     display_fps = (double)perf_render_frames * 1000000000.0 / (double)elapsed;
+    cpu_elapsed = perf_cpu_start_ns ? process_cpu_ns() - perf_cpu_start_ns : 0;
+    cpu_percent = (double)cpu_elapsed * 100.0 / (double)elapsed;
     fprintf(stderr,
-            "SNES PERF: emu=%.2f fps display=%.2f fps core=%.3f ms/frame video-copy=%.3f ms/frame scale+dither=%.3f ms/display fb-copy=%.3f ms/display refresh-submit=%.3f ms/display batch=%u\n",
-            emu_fps, display_fps,
+            "SNES PERF: emu=%.2f fps display=%.2f fps process-cpu=%.1f%% core=%.3f ms/frame video-copy=%.3f ms/frame scale+dither=%.3f ms/display fb-copy=%.3f ms/display refresh-submit=%.3f ms/display batch=%u\n",
+            emu_fps, display_fps, cpu_percent,
             (double)perf_core_ns / (double)perf_core_frames / 1000000.0,
             (double)perf_video_callback_ns / (double)perf_core_frames / 1000000.0,
             perf_render_frames ? (double)perf_render_ns / (double)perf_render_frames / 1000000.0 : 0.0,
@@ -870,6 +878,7 @@ static void report_snes_performance(void) {
     perf_blit_ns = perf_refresh_ns = 0;
     perf_core_frames = perf_render_frames = 0;
     perf_window_start_ns = now;
+    perf_cpu_start_ns = process_cpu_ns();
 }
 
 /*
@@ -905,7 +914,10 @@ static gboolean game_tick(gpointer user_data) {
                 return FALSE;
             }
             snes_core_get_last_timing(&core_ns, &video_ns);
-            if (!perf_window_start_ns) perf_window_start_ns = frame_start_ns;
+            if (!perf_window_start_ns) {
+                perf_window_start_ns = frame_start_ns;
+                perf_cpu_start_ns = process_cpu_ns();
+            }
             perf_core_ns += core_ns;
             perf_video_callback_ns += video_ns;
             perf_core_frames++;
