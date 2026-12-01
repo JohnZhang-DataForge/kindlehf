@@ -57,9 +57,9 @@ CI runs the existing NES, ROM compatibility, GTK2 picker, framebuffer blit, and 
 
 Physical Kindle measurements are still required to establish the actual panel refresh cadence and user-perceived smoothness. For a controlled comparison, use the same SNES ROM, scene, orientation, and firmware:
 
-1. Run `KINDLEHF_DISPLAY_BATCH=7 /mnt/us/nes/bin/nes` and record several `SNES PERF` lines.
-2. Run `KINDLEHF_DISPLAY_BATCH=3 /mnt/us/nes/bin/nes` and record the same scene.
-3. Optionally test `KINDLEHF_DISPLAY_BATCH=1` to determine whether more frequent submissions improve perceived motion or merely increase ghosting/queue pressure.
+1. The normal launcher (`/mnt/us/documents/NES Emulator.sh`) uses the default batch of 3. Record several `SNES PERF` lines from `/mnt/us/nes/nes.log`.
+2. To compare the old cadence, temporarily add `export KINDLEHF_DISPLAY_BATCH=7` in the launcher before the final `"$TMPBIN" "$BROWSE_ROOT"` invocation, launch the same ROM/scene, and record the log.
+3. Optionally repeat with `export KINDLEHF_DISPLAY_BATCH=1` to determine whether more frequent submissions improve perceived motion or merely increase ghosting/queue pressure. Remove the temporary export to return to the default of 3.
 4. Repeat with at least two games, including one with a busy scene.
 5. Test NES launch, gameplay, touch controls, pause/resume, return-to-library, and ROM switching to check for regressions.
 
