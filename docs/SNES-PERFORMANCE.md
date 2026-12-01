@@ -27,7 +27,7 @@ These are architectural references, not code copied into KindleHF. The reference
 1. Precompute nearest-neighbor X/Y maps when source geometry or viewport dimensions change. The hot rendering loop no longer performs two coordinate divisions per output pixel.
 2. Replace SNES per-pixel grayscale division by a 256-based integer approximation using weights 77/151/28. The NES luminance conversion remains unchanged. The SNES path retains the existing 4x4 ordered dither and black/white output.
 3. Keep first-frame diagnostic pixel statistics, but stop updating min/max/dark-pixel counters on every subsequent pixel.
-4. Change the default display batch from seven emulated frames to three. This raises the nominal update submission cadence from about 8.6 to about 20 per second. The batch is configurable from 1 through 7 with `KINDLEHF_DISPLAY_BATCH`; use 7 to compare the previous scheduling cadence and 1 to test the most aggressive cadence.
+4. Keep the default display batch at seven emulated frames (about 8.6 nominal direct-FBInk submissions/sec at 60 Hz). A temporary three-frame default caused excessive ghosting on the tested Kindle and is no longer the default. The batch remains configurable from 1 through 7 with `KINDLEHF_DISPLAY_BATCH`, but lower values should only be used for controlled experiments. This is a mitigation for the direct-FBInk path, not a replacement for Gambatte-K2's default XCB SHM rendering mode.
 5. Add timing instrumentation that separates `retro_run` execution from libretro video callback copying, scaling/dithering, framebuffer copy, and FBInk refresh submission.
 6. Use `memcpy` for each non-inverted framebuffer row; retain the existing per-pixel inversion path when the framebuffer is inverted.
 7. Leave Snes9x ARM/NEON compiler settings unchanged: the existing build already targets the device's ARMv7-A NEON hard-float ABI.
@@ -57,9 +57,9 @@ CI runs the existing NES, ROM compatibility, GTK2 picker, framebuffer blit, and 
 
 Physical Kindle measurements are still required to establish the actual panel refresh cadence and user-perceived smoothness. For a controlled comparison, use the same SNES ROM, scene, orientation, and firmware:
 
-1. The normal launcher (`/mnt/us/documents/NES Emulator.sh`) uses the default batch of 3. Record several `SNES PERF` lines from `/mnt/us/nes/nes.log`.
-2. To compare the old cadence, temporarily add `export KINDLEHF_DISPLAY_BATCH=7` in the launcher before the final `"$TMPBIN" "$BROWSE_ROOT"` invocation, launch the same ROM/scene, and record the log.
-3. Optionally repeat with `export KINDLEHF_DISPLAY_BATCH=1` to determine whether more frequent submissions improve perceived motion or merely increase ghosting/queue pressure. Remove the temporary export to return to the default of 3.
+1. The normal launcher (`/mnt/us/documents/NES Emulator.sh`) uses the default batch of 7. Record several `SNES PERF` lines from `/mnt/us/nes/nes.log`.
+2. For a controlled comparison only, temporarily add `export KINDLEHF_DISPLAY_BATCH=3` in the launcher before the final `"$TMPBIN" "$BROWSE_ROOT"` invocation, launch the same ROM/scene, and compare ghosting. Remove the temporary export afterward.
+3. Avoid batch 1 for normal play: it submits updates too frequently for this direct-FBInk path and can worsen ghosting.
 4. Repeat with at least two games, including one with a busy scene.
 5. Test NES launch, gameplay, touch controls, pause/resume, return-to-library, and ROM switching to check for regressions.
 
