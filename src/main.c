@@ -453,7 +453,7 @@ static int update_scaling_maps(unsigned source_width, unsigned source_height) {
 }
 
 static void render_game(int full_refresh) {
-    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9}};
+    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
     static unsigned rendered_frames;
     const uint32_t *snes_frame = NULL;
     unsigned source_width = 256, source_height = 240;
