@@ -50,7 +50,9 @@ static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window, *game_window, *game_drawing_area;
 static int picker_requested;
 static int in_game, paused, menu_open;
-static int settings_dialog_open, touch_reset_requested;
+static int settings_dialog_open, display_settings_open, touch_reset_requested;
+static int display_settings_draft_fbink_mode, display_settings_draft_fps;
+static int display_settings_save_error;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns, next_display_update_ns;
@@ -419,6 +421,103 @@ static void draw_game_menu(void) {
     free(panel);
 }
 
+
+
+static void draw_settings_button(uint8_t *panel, int pw, int ph, int x, int y,
+                                 int w, int h, const char *label, int selected) {
+    fill_rect(panel, pw, ph, x, y, w, h, selected ? 0 : 232);
+    rect(panel, pw, ph, x, y, w, h, 0);
+    draw_text(panel, pw, ph, x + (w - ((int)strlen(label) * 12 - 2)) / 2,
+              y + (h - 14) / 2, label, 2, selected ? 255 : 0);
+}
+
+static void draw_display_settings_panel(void) {
+    int pw = screen_w * 86 / 100, ph = screen_h * 64 / 100;
+    int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
+    int margin = pw * 8 / 100, button_w = pw * 38 / 100;
+    int mode_y = ph * 29 / 100, mode_h = ph * 12 / 100;
+    int fps_y = ph * 55 / 100, fps_h = ph * 12 / 100;
+    int action_y = ph * 78 / 100, action_h = ph * 12 / 100;
+    int fps_less_x = margin, fps_more_x = pw - margin - button_w;
+    char fps_label[24];
+    uint8_t *panel;
+
+    if (pw < 300 || ph < 300) {
+        fprintf(stderr, "KindleHF: display settings panel is too small for %dx%d screen\n", screen_w, screen_h);
+        fflush(stderr);
+        return;
+    }
+    panel = (uint8_t *)malloc((size_t)pw * ph);
+    if (!panel) {
+        fprintf(stderr, "KindleHF: cannot allocate display settings panel\n");
+        fflush(stderr);
+        return;
+    }
+    memset(panel, 255, (size_t)pw * ph);
+    rect(panel, pw, ph, 0, 0, pw, ph, 0);
+    center_text(panel, pw, ph, ph * 6 / 100, "DISPLAY SETTINGS", 2, 0);
+    draw_text(panel, pw, ph, margin, ph * 20 / 100, "RENDER MODE", 2, 0);
+    draw_settings_button(panel, pw, ph, margin, mode_y, button_w, mode_h,
+                         "FBINK", display_settings_draft_fbink_mode);
+    draw_settings_button(panel, pw, ph, pw - margin - button_w, mode_y, button_w, mode_h,
+                         "GTK2", !display_settings_draft_fbink_mode);
+
+    draw_text(panel, pw, ph, margin, ph * 46 / 100, "MAX DISPLAY FPS", 2, 0);
+    draw_settings_button(panel, pw, ph, fps_less_x, fps_y, button_w, fps_h, "LOWER", 0);
+    draw_settings_button(panel, pw, ph, fps_more_x, fps_y, button_w, fps_h, "HIGHER", 0);
+    snprintf(fps_label, sizeof(fps_label), "%d FPS", display_settings_draft_fps);
+    center_text(panel, pw, ph, fps_y + (fps_h - 14) / 2, fps_label, 2, 0);
+
+    draw_settings_button(panel, pw, ph, margin, action_y, button_w, action_h, "CANCEL", 0);
+    draw_settings_button(panel, pw, ph, pw - margin - button_w, action_y, button_w, action_h, "APPLY", 1);
+    if (display_settings_save_error)
+        center_text(panel, pw, ph, ph * 94 / 100, "SAVE FAILED", 1, 0);
+    else
+        center_text(panel, pw, ph, ph * 94 / 100, "APPLY TO SAVE", 1, 0);
+
+    show_raw(panel, pw, ph, px, py, WFM_GC16);
+    free(panel);
+}
+
+static void open_display_settings_panel(void) {
+    display_settings_draft_fbink_mode = fbink_mode;
+    display_settings_draft_fps = max_fps;
+    display_settings_save_error = 0;
+    display_settings_open = 1;
+    draw_display_settings_panel();
+}
+
+static void close_display_settings_panel(int apply) {
+    int old_fbink_mode = fbink_mode;
+    int old_max_fps = max_fps;
+
+    if (apply) {
+        fbink_mode = display_settings_draft_fbink_mode;
+        max_fps = display_settings_draft_fps;
+        if (save_display_settings() != 0) {
+            fbink_mode = old_fbink_mode;
+            max_fps = old_max_fps;
+            display_settings_save_error = 1;
+            draw_display_settings_panel();
+            return;
+        }
+        if (old_fbink_mode != fbink_mode) {
+            if (fbink_mode) {
+                if (game_window) gtk_widget_hide(game_window);
+            } else if (game_window) {
+                gtk_widget_show_all(game_window);
+                gtk_window_fullscreen(GTK_WINDOW(game_window));
+            }
+        }
+        next_display_update_ns = monotonic_ns() +
+            (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
+    }
+
+    display_settings_open = 0;
+    display_settings_save_error = 0;
+    draw_game_menu();
+}
+
 static void update_game_viewport(int source_width, int source_height) {
     int available_width = screen_w - 24;
     int available_height = screen_h - (active_system == SYSTEM_SNES ? 320 : 270);
@@ -689,7 +788,7 @@ static void unload_game_core(void) {
 }
 static void exit_game(void) {
     release_controller(); unload_game_core();
-    in_game = 0; paused = 0; menu_open = 0;
+    in_game = 0; paused = 0; menu_open = 0; display_settings_open = 0;
     next_game_update_ns = next_display_update_ns = 0;
     if (touch.fd >= 0) { close(touch.fd); touch.fd = -1; }
     touch.was_active = 0;
@@ -702,6 +801,43 @@ static void exit_game(void) {
 
 static void process_touch_point(int x, int y) {
     if (!in_game) return;
+    if (display_settings_open) {
+        int pw = screen_w * 86 / 100, ph = screen_h * 64 / 100;
+        int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
+        int margin = pw * 8 / 100, button_w = pw * 38 / 100;
+        int mode_y = py + ph * 29 / 100, mode_h = ph * 12 / 100;
+        int fps_y = py + ph * 55 / 100, fps_h = ph * 12 / 100;
+        int action_y = py + ph * 78 / 100, action_h = ph * 12 / 100;
+        int left_x = px + margin, right_x = px + pw - margin - button_w;
+
+        if (y >= mode_y && y < mode_y + mode_h) {
+            if (x >= left_x && x < left_x + button_w)
+                display_settings_draft_fbink_mode = 1;
+            else if (x >= right_x && x < right_x + button_w)
+                display_settings_draft_fbink_mode = 0;
+            display_settings_save_error = 0;
+            draw_display_settings_panel();
+        } else if (y >= fps_y && y < fps_y + fps_h) {
+            if (x >= left_x && x < left_x + button_w) {
+                display_settings_draft_fps -= 5;
+                if (display_settings_draft_fps < DISPLAY_FPS_MIN)
+                    display_settings_draft_fps = DISPLAY_FPS_MIN;
+            } else if (x >= right_x && x < right_x + button_w) {
+                display_settings_draft_fps += 5;
+                if (display_settings_draft_fps > DISPLAY_FPS_MAX)
+                    display_settings_draft_fps = DISPLAY_FPS_MAX;
+            }
+            display_settings_save_error = 0;
+            draw_display_settings_panel();
+        } else if (y >= action_y && y < action_y + action_h) {
+            if (x >= left_x && x < left_x + button_w)
+                close_display_settings_panel(0);
+            else if (x >= right_x && x < right_x + button_w)
+                close_display_settings_panel(1);
+            touch_reset_requested = 1;
+        }
+        return;
+    }
     if (menu_open) {
         int panel_h = screen_h * 60 / 100, panel_y = (screen_h - panel_h) / 2;
         int button_h = panel_h / 7, rel_y = y - panel_y;
@@ -711,7 +847,7 @@ static void process_touch_point(int x, int y) {
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
             menu_open = 0; paused = 0; draw_game_ui(); render_game(1);
         } else if (rel_y >= settings_y && rel_y < settings_y + button_h) {
-            show_display_settings_dialog(fbink_mode ? NULL : GTK_WINDOW(game_window));
+            open_display_settings_panel();
             touch_reset_requested = 1;
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
             exit_game();
