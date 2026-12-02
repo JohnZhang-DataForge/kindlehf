@@ -6,7 +6,7 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 
 - **NES:** pinned xboot/libxnes core, with the repository's mapper compatibility patch.
 - **SNES:** pinned Snes9x libretro core, built as an optional shared library and loaded at runtime through the libretro ABI. It is not statically linked into the frontend.
-- **Display:** GTK2/X11 gameplay rendering by default for cleaner e-ink updates, with optional direct FBInk mode for faster updates and more ghosting.
+- **Display:** direct FBInk framebuffer rendering by default (the previously working path), with optional GTK2/X11 rendering for cleaner e-ink updates.
 - **Input:** Linux evdev touchscreen.
 - **UI:** GTK2 Open Game / Display Options / Fullscreen / Quit toolbar, plus in-game display settings and a touch-friendly file picker.
 - **Audio:** disabled.
@@ -59,7 +59,7 @@ The frontend advances the active core one frame per GLib timer callback while ke
 ## Current limitations
 
 - No audio output.
-- Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated on a Kindle.
+- Save states are not wired into the frontend. SNES battery-backed SRAM is automatically loaded from and saved to `/mnt/us/nes/saves/<ROM name>.srm` when a game starts and when it is unloaded.
 - SNES core options are left at upstream defaults; the current frontend does not expose the Snes9x option menu.
 - Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is required to confirm event-node selection and touch calibration.
 - The maximum FPS value is a display-update target, not a promise of physical panel refresh rate. Actual speed depends on the Kindle panel, refresh backend, and SNES game workload.
