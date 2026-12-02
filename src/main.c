@@ -486,6 +486,8 @@ static void open_display_settings_panel(void) {
     display_settings_draft_fps = max_fps;
     display_settings_save_error = 0;
     display_settings_open = 1;
+    fprintf(stderr, "KindleHF: in-game display settings opened\n");
+    fflush(stderr);
     draw_display_settings_panel();
 }
 
@@ -513,6 +515,12 @@ static void close_display_settings_panel(int apply) {
         }
         next_display_update_ns = monotonic_ns() +
             (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
+        fprintf(stderr, "KindleHF: in-game display settings applied mode=%s max_fps=%d\n",
+                fbink_mode ? "FBInk" : "GTK2", max_fps);
+        fflush(stderr);
+    } else {
+        fprintf(stderr, "KindleHF: in-game display settings cancelled\n");
+        fflush(stderr);
     }
 
     display_settings_open = 0;
@@ -898,6 +906,8 @@ static void process_touch_point(int x, int y) {
         if (x < screen_w * 30 / 100) exit_game();
         else if (x >= screen_w * 35 / 100 && x <= screen_w * 65 / 100) {
             menu_open = 1; paused = 1; release_controller(); draw_game_menu();
+            fprintf(stderr, "KindleHF: game menu opened\n");
+            fflush(stderr);
         } else if (x > screen_w * 70 / 100) {
             paused = !paused; release_controller(); draw_game_ui(); render_game(1);
         }
@@ -1530,6 +1540,30 @@ int main(int argc, char **argv) {
     fprintf(stderr, "NES: main window ready; waiting for Open Game\n");
     fflush(stderr);
     g_timeout_add(100, poll_quit_signal, NULL);
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    {
+        const char *test_rom = getenv("KINDLEHF_TEST_ROM");
+        if (test_rom && *test_rom) {
+            char test_error[256];
+            fprintf(stderr, "VKindle: auto-launching test ROM %s\n", test_rom);
+            fflush(stderr);
+            if (load_rom_path(test_rom, test_error, sizeof(test_error)) != 0) {
+                fprintf(stderr, "VKindle: test ROM load failed: %s\n", test_error);
+                fflush(stderr);
+                quitting = 1;
+            } else if (open_touch_device() < 0) {
+                fprintf(stderr, "VKindle: cannot initialize virtual touch input\n");
+                fflush(stderr);
+                quitting = 1;
+            } else {
+                gtk_widget_hide(main_window);
+                touch.was_active = 0;
+                next_game_update_ns = 0;
+                g_idle_add(begin_game_display, NULL);
+                gtk_main();
+            }
+        } else
+#endif
     while (!quitting) {
         if (!in_game) {
             char *rom_path;
@@ -1580,6 +1614,10 @@ int main(int argc, char **argv) {
             gtk_main();
         }
     }
+
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    }
+#endif
 
     release_controller();
     unload_game_core();
