@@ -1225,9 +1225,10 @@ static gboolean refresh_main_launcher(gpointer user_data) {
     if (!in_game && fbfd >= 0 && main_window && GTK_WIDGET_VISIBLE(main_window)) {
         cfg.wfm_mode = WFM_GC16;
         cfg.is_flashing = false;
+        /* Queue the e-ink refresh but do not block GTK's event loop waiting
+           for a full-panel GC16 waveform to finish. */
         (void)fbink_refresh(fbfd, 0U, 0U, (uint32_t)screen_w,
                             (uint32_t)screen_h, &cfg);
-        (void)fbink_wait_for_complete(fbfd, 0U);
     }
     return FALSE;
 }
