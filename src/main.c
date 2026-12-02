@@ -1417,7 +1417,8 @@ static gboolean poll_quit_signal(gpointer user_data) {
 }
 
 int main(int argc, char **argv) {
-    const char *start_dir = (argc > 1) ? argv[1] : BROWSE_ROOT_DEFAULT;
+    const char *browse_root = getenv("KINDLEHF_BROWSE_ROOT");
+    const char *start_dir;
     char resolved_start[MAX_PATH_LEN];
 
     fprintf(stderr, "NES: starting native GTK2 frontend\n");
@@ -1427,15 +1428,19 @@ int main(int argc, char **argv) {
         return 4;
     }
     gdk_rgb_init();
-    if (!realpath(BROWSE_ROOT_DEFAULT, root_dir) ||
+    if (!browse_root || !*browse_root) browse_root = BROWSE_ROOT_DEFAULT;
+    start_dir = (argc > 1) ? argv[1] : browse_root;
+    if (!realpath(browse_root, root_dir) ||
         !realpath(start_dir, resolved_start) ||
         !path_within_root(resolved_start, root_dir)) {
-        fprintf(stderr, "Cannot initialize ROM picker under %s\n", BROWSE_ROOT_DEFAULT);
+        fprintf(stderr, "Cannot initialize ROM picker under %s\n", browse_root);
         return 2;
     }
     if (snprintf(current_dir, sizeof(current_dir), "%s", resolved_start) >= (int)sizeof(current_dir)) return 2;
+#ifndef KINDLEHF_VIRTUAL_DEVICE
     mkdir("/mnt/us/nes", 0755);
     mkdir("/mnt/us/nes/saves", 0755);
+#endif
     load_display_settings();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
