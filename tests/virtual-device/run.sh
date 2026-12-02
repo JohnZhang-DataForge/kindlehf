@@ -11,7 +11,7 @@ mkdir -p "$WORK/us" "$WORK/saves"
 printf '\0' > "$WORK/us/virtual-test.sfc"
 export GDK_BACKEND=x11
 export GTK_IM_MODULE=none
-export LD_LIBRARY_PATH="/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf:/usr/lib"
+export LD_LIBRARY_PATH="/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf"
 
 wait_for_log() {
     local logfile="$1" pattern="$2" attempts="$3"
