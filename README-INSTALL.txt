@@ -38,7 +38,7 @@ CONTROLS
 --------
 Main window:
 - Open Game: choose an NES or SNES ROM.
-- Options: display build/runtime information.
+- Options: choose GTK2 (cleaner image, less ghosting) or FBInk direct mode (faster updates, more ghosting), and set maximum display FPS from 1 to 60 (default 30). Settings are saved in /mnt/us/nes/config.ini.
 - Fullscreen: toggle the GTK2 main window.
 - Quit: exit the emulator.
 
@@ -47,7 +47,7 @@ NES gameplay:
 - A/B: lower-right.
 - SELECT/START: lower middle.
 - BACK: upper-left, returns to the emulator window.
-- MENU: top center; opens Resume / Back to Library / Quit Emulator.
+- MENU: top center; opens Resume / Display Settings / Back to Library / Quit Emulator.
 - PAUSE/RESUME: upper-right.
 
 SNES gameplay:
@@ -66,7 +66,7 @@ NOTES AND LIMITATIONS
 - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
-- E-ink refreshes are batched; the display does not update at 60 FPS.
+- Display FPS is adjustable from 1–60. This is a maximum update target; actual panel refresh is hardware- and mode-dependent. GTK2 is the default cleaner-image mode; FBInk direct mode trades image quality for faster updates.
 - Cross-compilation and host tests do not replace testing on a physical Kindle.
 
 TROUBLESHOOTING
