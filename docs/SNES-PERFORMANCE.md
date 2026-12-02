@@ -1,72 +1,74 @@
-# SNES Performance Investigation and Test Plan
+# SNES Performance and Display Modes
 
-## Scope
+## Display controls
 
-This work targets SNES rendering and frame pacing on the Kindle Basic 10th Generation (2019), while preserving the existing GTK2 frontend, direct 8-bpp framebuffer path, FBInk integration, NES core, ROM picker, and touchscreen layout.
+KindleHF now follows the two-mode approach used by Gambatte-K2:
 
-## Baseline source findings
+- **GTK2/X11 (default):** renders the reusable grayscale screen buffer into a fullscreen GTK2 drawing area. Kindle OS manages e-ink updates. This is the cleaner-image / lower-ghosting mode, but refresh cadence is controlled by the OS and panel.
+- **FBInk direct:** copies grayscale pixels into the mapped framebuffer and submits direct FBInk refreshes. This can provide faster visible updates, but causes more ghosting and should be treated as a speed-over-quality option.
 
-### KindleHF
+The Display Settings dialog is available from the launcher Options button and from MENU during gameplay. It contains an FBInk direct-mode toggle and a maximum display FPS slider from 1 to 60. The default is GTK2 at 30 FPS. Settings persist in `/mnt/us/nes/config.ini`:
 
-- The frontend emulates seven frames in a tight batch before submitting one A2 game update. At a nominal 60 Hz core rate, that caps display submissions at about 8.6 per second before accounting for rendering or FBInk overhead.
-- The SNES frontend receives an XRGB8888/RGB565/0RGB1555 libretro frame. The bridge copies/converts each callback into a reusable XRGB8888 frame buffer.
-- The display conversion loop performs nearest-neighbor X/Y integer divisions and a grayscale division for each output pixel, then applies a 4x4 ordered dither.
-- The mapped framebuffer is copied row-by-row through a per-byte loop, then FBInk is asked to submit the refresh.
-- The SNES shared library is already built for ARMv7-A / Cortex-A7 / NEON / hard-float with `-O2`. Compiler flags alone were not an obvious missing optimization.
+```ini
+[General]
+fbink_mode=false
+max_fps=30
+```
 
-### Gambatte-K2 reference
+The FPS value caps how often the frontend presents a new game frame. It does not change the SNES core's native frame rate or guarantee the e-ink panel physically refreshes at that rate. A 60 FPS setting means "present no more often than 60 times per second"; the Kindle display, OS, selected renderer, and game workload remain the limiting factors.
 
-The checked-in Gambatte-K2 README documents an ARM NEON conversion path, a 65,536-entry RGB565-to-grayscale lookup table, a reusable 8-bit grayscale frame, nearest-neighbor scaling, ordered dithering, and both FBInk and XCB shared-memory rendering modes.
+## Frame pacing
 
-Its checked-in frontend source also shows a per-frame core worker paced against a roughly 16.7 ms frame interval, instead of running several emulated frames before each UI update. Touch input is handled by a separate worker that polls the Linux input device.
+The previous implementation ran seven emulated frames in one callback before presenting a frame, limiting nominal display submissions to about 8.6 per second at a 60 Hz core rate. The frontend now runs one emulated core frame per GLib timer callback and tracks two independent deadlines:
 
-These are architectural references, not code copied into KindleHF. The reference repository is GPL-3.0, compatible with KindleHF's GPL-3.0-or-later frontend, but this change reuses ideas only. The separately loaded Snes9x core remains under its existing non-commercial/personal-use license; that license and its distribution conditions are unchanged.
+1. **Core deadline:** follows the emulation core's native frame interval.
+2. **Display deadline:** follows the selected maximum FPS setting.
 
-## Changes in this optimization branch
+This allows the core to continue at its native cadence while the frontend skips intermediate frames when the display FPS cap is lower. It also keeps the GTK2 main loop responsive between core frames.
 
-1. Precompute nearest-neighbor X/Y maps when source geometry or viewport dimensions change. The hot rendering loop no longer performs two coordinate divisions per output pixel.
-2. Replace SNES per-pixel grayscale division by a 256-based integer approximation using weights 77/151/28. The NES luminance conversion remains unchanged. The SNES path retains the existing 4x4 ordered dither and black/white output.
-3. Keep first-frame diagnostic pixel statistics, but stop updating min/max/dark-pixel counters on every subsequent pixel.
-4. Keep the default display batch at seven emulated frames (about 8.6 nominal direct-FBInk submissions/sec at 60 Hz). A temporary three-frame default caused excessive ghosting on the tested Kindle and is no longer the default. The batch remains configurable from 1 through 7 with `KINDLEHF_DISPLAY_BATCH`, but lower values should only be used for controlled experiments. This is a mitigation for the direct-FBInk path, not a replacement for Gambatte-K2's default XCB SHM rendering mode.
-5. Add timing instrumentation that separates `retro_run` execution from libretro video callback copying, scaling/dithering, framebuffer copy, and FBInk refresh submission.
-6. Use `memcpy` for each non-inverted framebuffer row; retain the existing per-pixel inversion path when the framebuffer is inverted.
-7. Leave Snes9x ARM/NEON compiler settings unchanged: the existing build already targets the device's ARMv7-A NEON hard-float ABI.
+## Rendering optimizations
 
-## Runtime profiling
+- Precompute nearest-neighbor X/Y maps when source geometry or viewport dimensions change.
+- Replace SNES per-pixel grayscale division with a 256-based integer approximation using weights 77/151/28. The NES luminance conversion remains unchanged.
+- Keep first-frame diagnostic pixel statistics, but stop updating min/max/dark-pixel counters on every subsequent pixel.
+- Use `memcpy` for framebuffer row copies in FBInk mode when grayscale inversion is not required.
+- Reuse the existing grayscale screen and game buffers; GTK2 mode copies only changed rectangles into the screen buffer and queues the corresponding drawing-area region.
+
+## Profiling
 
 After at least 120 SNES frames, KindleHF emits a line similar to:
 
 ```
-SNES PERF: emu=... fps display=... fps core=... ms/frame video-copy=... ms/frame scale+dither=... ms/display fb-copy=... ms/display refresh-submit=... ms/display batch=...
+SNES PERF: emu=... fps display=... fps target=... mode=GTK2|FBInk process-cpu=... core=... video-copy=... scale+dither=... fb-copy=... present=...
 ```
 
 - `emu`: completed emulated frames per wall-clock second.
-- `display`: rendered/submitted game frames per wall-clock second.
-- `process-cpu`: process CPU time divided by wall-clock time, expressed as a percentage (it can exceed 100% if multiple threads run concurrently).
+- `display`: rendered/presented game frames per wall-clock second.
+- `target`: selected maximum display FPS.
+- `mode`: active GTK2/X11 or FBInk direct renderer.
+- `process-cpu`: process CPU time divided by wall-clock time.
 - `core`: time spent inside `retro_run`, excluding the measured video callback.
-- `video-copy`: time spent in the frontend's libretro video callback copying/converting the core frame.
-- `scale+dither`: frontend source scaling and grayscale/dither conversion time.
-- `fb-copy`: CPU time copying the prepared grayscale rectangle into the mapped framebuffer.
-- `refresh-submit`: time spent submitting the FBInk refresh request. This is not the physical e-ink panel completion time.
-
-The log reports averages over a rolling window. The first display composition is excluded from the rolling core-frame count.
+- `video-copy`: time spent copying/converting the core's video callback.
+- `scale+dither`: frontend scaling and grayscale conversion time.
+- `fb-copy`: CPU time copying pixels into the mapped framebuffer (FBInk mode).
+- `present`: time spent queueing the GTK2 redraw or submitting the FBInk refresh request. It is not physical panel completion time.
 
 ## Validation
 
-CI runs the existing NES, ROM compatibility, GTK2 picker, framebuffer blit, and mock-libretro SNES tests, then runs the pinned ARM Kindle cross-build and ABI/dependency checks.
+CI runs the host-side NES, ROM compatibility, GTK2 picker, framebuffer blit, and mock-libretro SNES tests, then performs the pinned ARM Kindle cross-build and ABI/dependency checks.
 
-Physical Kindle measurements are still required to establish the actual panel refresh cadence and user-perceived smoothness. For a controlled comparison, use the same SNES ROM, scene, orientation, and firmware:
+Physical Kindle testing is still required. Compare both modes using the same ROM, scene, orientation, and FPS setting:
 
-1. The normal launcher (`/mnt/us/documents/NES Emulator.sh`) uses the default batch of 7. Record several `SNES PERF` lines from `/mnt/us/nes/nes.log`.
-2. For a controlled comparison only, temporarily add `export KINDLEHF_DISPLAY_BATCH=3` in the launcher before the final `"$TMPBIN" "$BROWSE_ROOT"` invocation, launch the same ROM/scene, and compare ghosting. Remove the temporary export afterward.
-3. Avoid batch 1 for normal play: it submits updates too frequently for this direct-FBInk path and can worsen ghosting.
+1. Start with GTK2 mode at 30 FPS and note smoothness and ghosting.
+2. Open MENU → Display Settings, enable FBInk direct mode, and repeat at 30 FPS.
+3. Try 45 and 60 FPS in FBInk mode; reduce the setting if ghosting or queued refreshes become excessive.
 4. Repeat with at least two games, including one with a busy scene.
-5. Test NES launch, gameplay, touch controls, pause/resume, return-to-library, and ROM switching to check for regressions.
+5. Test NES and SNES launch, gameplay, touch controls, pause/resume, display-mode switching, return-to-library, and ROM switching.
 
-Do not interpret FBInk submission latency as physical panel refresh time. A camera recording or external high-speed observation is needed to measure actual visible update cadence.
+Do not interpret FBInk submission latency or the configured FPS as the physical e-ink refresh rate. A camera recording or external high-speed observation is needed to measure visible panel cadence.
 
 ## Measurement status and limitations
 
-No physical Kindle was available to this source-edit/build session. Therefore no before/after hardware FPS, CPU utilization, panel refresh rate, or input-latency improvement is claimed here. The original baseline's seven-frame cadence is established from source; all measured device results must come from the runtime profiling output above.
+No physical Kindle was available to this source-edit/build session. Therefore no before/after hardware FPS, panel refresh rate, ghosting, CPU utilization, or input-latency improvement is claimed. The default GTK2 renderer is intended to use the Kindle OS refresh path; the FBInk renderer exposes the speed/ghosting tradeoff directly.
 
 The Kindle e-ink panel and Snes9x emulation workload remain hard limits. Some SNES games or enhancement-chip workloads may not sustain full-speed emulation on the Cortex-A7 even after frontend rendering overhead is reduced.
