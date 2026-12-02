@@ -13,14 +13,16 @@ export GDK_BACKEND=x11
 export GTK_IM_MODULE=none
 export LD_LIBRARY_PATH="/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf"
 
-wait_for_log() {
-    local logfile="$1" pattern="$2" attempts="$3"
+wait_for_log_count() {
+    local logfile="$1" pattern="$2" expected="$3" attempts="$4"
     [[ -n "$attempts" ]] || attempts=100
     for ((i=0; i<attempts; i++)); do
-        if grep -q "$pattern" "$logfile"; then return 0; fi
+        local count
+        count="$(grep -c "$pattern" "$logfile" 2>/dev/null || true)"
+        if [[ "$count" -ge "$expected" ]]; then return 0; fi
         sleep 0.1
     done
-    echo "Timed out waiting for '$pattern' in $logfile" >&2
+    echo "Timed out waiting for occurrence $expected of '$pattern' in $logfile" >&2
     cat "$logfile" >&2 || true
     return 1
 }
@@ -55,19 +57,19 @@ xdotool windowmove --sync "$WIN" 0 0
 xdotool windowsize --sync "$WIN" 600 760
 # The launcher toolbar is horizontally centered; Options is the second button.
 xdotool mousemove --window "$WIN" 260 30 click 1
-wait_for_log "$LAUNCHER_LOG" "launcher display settings page opened" ""
+wait_for_log_count "$LAUNCHER_LOG" "launcher display settings page opened" 1 ""
 
 # Focus starts on the renderer checkbox. Tab moves to the FPS slider.
 xdotool key --clearmodifiers Tab
 for _ in 1 2 3 4 5; do xdotool key Right; done
 xdotool key Tab Tab Return
-wait_for_log "$LAUNCHER_LOG" "launcher settings applied" ""
+wait_for_log_count "$LAUNCHER_LOG" "launcher settings applied" 1 ""
 grep -q '^max_fps=35
-wait_for_log "$LAUNCHER_LOG" "launcher display settings page opened" 30
+wait_for_log_count "$LAUNCHER_LOG" "launcher display settings page opened" 2 30
 xdotool key Tab
 for _ in 1 2 3 4 5; do xdotool key Right; done
 xdotool key Tab Return
-wait_for_log "$LAUNCHER_LOG" "launcher display settings cancelled" ""
+wait_for_log_count "$LAUNCHER_LOG" "launcher display settings cancelled" 1 ""
 grep -q '^max_fps=35$' "$LAUNCHER_CONFIG"
 if grep -q '^max_fps=40$' "$LAUNCHER_CONFIG"; then
     echo "Launcher Cancel unexpectedly persisted its draft" >&2
@@ -104,8 +106,8 @@ cleanup_game() {
 }
 trap cleanup_game EXIT
 
-wait_for_log "$GAME_LOG" "initial UI composed" ""
-wait_for_log "$GAME_LOG" "virtual touchscreen ready" ""
+wait_for_log_count "$GAME_LOG" "initial UI composed" 1 ""
+wait_for_log_count "$GAME_LOG" "virtual touchscreen ready" 1 ""
 
 send_touch() {
     python3 - "$TOUCH_FIFO" "$1" "$2" <<'PY'
@@ -129,23 +131,23 @@ PY
 }
 
 send_touch 300 30
-wait_for_log "$GAME_LOG" "game menu opened" ""
+wait_for_log_count "$GAME_LOG" "game menu opened" 1 ""
 send_touch 300 352
-wait_for_log "$GAME_LOG" "in-game display settings opened" ""
+wait_for_log_count "$GAME_LOG" "in-game display settings opened" 1 ""
 send_touch 420 455
 send_touch 420 573
-wait_for_log "$GAME_LOG" "in-game display settings applied" ""
+wait_for_log_count "$GAME_LOG" "in-game display settings applied" 1 ""
 grep -q '^max_fps=35$' "$GAME_CONFIG"
 
 send_touch 300 352
-wait_for_log "$GAME_LOG" "in-game display settings opened" 30
+wait_for_log_count "$GAME_LOG" "in-game display settings opened" 2 30
 send_touch 420 455
 send_touch 180 573
-wait_for_log "$GAME_LOG" "in-game display settings cancelled" ""
+wait_for_log_count "$GAME_LOG" "in-game display settings cancelled" 1 ""
 grep -q '^max_fps=35$' "$GAME_CONFIG"
 
 send_touch 300 544
-wait_for_log "$GAME_LOG" "game stopped" 30
+wait_for_log_count "$GAME_LOG" "game stopped" 1 30
 cleanup_game
 trap - EXIT
 
@@ -153,7 +155,7 @@ echo "VIRTUAL KINDLE TESTS PASSED: launcher Apply/Cancel, stock-icon regression,
  "$LAUNCHER_CONFIG"
 # Apply keeps the page open; Cancel exits it without changing the saved value.
 xdotool key --clearmodifiers shift+Tab Return
-wait_for_log "$LAUNCHER_LOG" "launcher display settings cancelled" ""
+wait_for_log_count "$LAUNCHER_LOG" "launcher display settings cancelled" 2 ""
 
 # Reopen, change the draft to 40 FPS, then Cancel. Persisted value stays 35.
 xdotool mousemove --window "$WIN" 260 30 click 1
