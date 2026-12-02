@@ -231,6 +231,122 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
     return rc;
 }
 
+static int path_within_root(const char *path, const char *root) {
+    size_t n = strlen(root);
+    return strncmp(path, root, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+
+static int has_extension(const char *path, const char *extension) {
+    const char *dot;
+    if (!path || !extension) return 0;
+    dot = strrchr(path, '.');
+    return dot && strcasecmp(dot, extension) == 0;
+}
+static int is_snes_rom_path(const char *path) {
+    return has_extension(path, ".sfc") || has_extension(path, ".smc") ||
+           has_extension(path, ".swc") || has_extension(path, ".fig") ||
+           has_extension(path, ".bs") || has_extension(path, ".st");
+}
+static int load_rom_path(const char *path, char *error, size_t error_size) {
+    if (error && error_size) error[0] = '\0';
+    if (!path) {
+        if (error && error_size) snprintf(error, error_size, "No ROM was selected.");
+        return -1;
+    }
+    fprintf(stderr, "KindleHF: opening ROM: %s\n", path);
+    fflush(stderr);
+    if (has_extension(path, ".nes")) {
+        FILE *f;
+        long len = -1;
+        uint8_t *data;
+        uint8_t *core_data = NULL;
+        size_t core_size = 0;
+        int normalized = 0;
+        unsigned mapper = 0;
+        f = fopen(path, "rb");
+        if (!f) {
+            if (error && error_size) snprintf(error, error_size, "Cannot open ROM: %s", strerror(errno));
+            return -1;
+        }
+        if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) < 16 ||
+            len > 64L*1024L*1024L || fseek(f, 0, SEEK_SET) != 0) {
+            if (error && error_size) snprintf(error, error_size, "ROM file size is invalid or exceeds 64 MB.");
+            fclose(f);
+            return -1;
+        }
+        data = (uint8_t *)malloc((size_t)len);
+        if (!data) {
+            if (error && error_size) snprintf(error, error_size, "Not enough memory to read this ROM.");
+            fclose(f);
+            return -1;
+        }
+        if (fread(data, 1, (size_t)len, f) != (size_t)len) {
+            if (error && error_size) snprintf(error, error_size, "Could not read the complete ROM file.");
+            free(data);
+            fclose(f);
+            return -1;
+        }
+        fclose(f);
+        if (nes_rom_prepare_for_libxnes(data, (size_t)len, &core_data, &core_size,
+                                        &normalized, &mapper, error, error_size) != 0) {
+            free(data);
+            return -1;
+        }
+        free(data);
+        snes_core_unload();
+        if (nes) { xnes_ctx_free(nes); nes = NULL; }
+        nes = xnes_ctx_alloc(core_data, core_size);
+        free(core_data);
+        if (!nes) {
+            if (error && error_size)
+                snprintf(error, error_size, "libxnes does not implement mapper %u or rejected this cartridge.", mapper);
+            return -1;
+        }
+        xnes_set_speed(nes, 1.0f);
+        active_system = SYSTEM_NES;
+        fprintf(stderr, "KindleHF: NES core initialized (mapper=%u normalized=%s)\n",
+                mapper, normalized ? "yes" : "no");
+    } else if (is_snes_rom_path(path)) {
+        const char *core_path = getenv("KINDLEHF_SNES_CORE");
+        if (!core_path || !*core_path) core_path = "/mnt/us/nes/bin/snes9x_libretro.so";
+        if (nes) { xnes_ctx_free(nes); nes = NULL; }
+        if (snes_core_load(core_path, path, error, error_size) != 0) {
+            fprintf(stderr, "KindleHF: SNES core load failed: %s\n",
+                    (error && error_size && error[0]) ? error : "unknown error");
+            return -1;
+        }
+        perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
+        perf_blit_ns = perf_refresh_ns = perf_window_start_ns = perf_cpu_start_ns = 0;
+        perf_core_frames = perf_render_frames = 0;
+        active_system = SYSTEM_SNES;
+    } else {
+        if (error && error_size)
+            snprintf(error, error_size, "Unsupported ROM extension. Choose .nes, .sfc, .smc, .swc, .fig, .bs, or .st.");
+        return -1;
+    }
+    in_game = 1;
+    paused = 0;
+    menu_open = 0;
+    return 0;
+}
+
+static void show_plain_error_dialog(GtkWindow *parent, const char *message) {
+    GtkWidget *dialog;
+    GtkWidget *label;
+    GtkWidget *area;
+
+    dialog = gtk_dialog_new_with_buttons("NES Emulator", parent, GTK_DIALOG_DESTROY_WITH_PARENT,
+                                         "OK", GTK_RESPONSE_OK, NULL);
+    area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    label = gtk_label_new(message ? message : "Unknown error");
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0f, 0.5f);
+    gtk_container_set_border_width(GTK_CONTAINER(area), 18);
+    gtk_box_pack_start(GTK_BOX(area), label, TRUE, TRUE, 8);
+    g_signal_connect_swapped(dialog, "response",
+                             G_CALLBACK(gtk_widget_destroy), dialog);
+    gtk_widget_show_all(dialog);
+}
 static void draw_game_ui(void) {
     int cx, cy, r;
     memset(screen_buf, 255, (size_t)screen_w * screen_h);
@@ -853,7 +969,7 @@ static void load_display_settings(void) {
         if (error) { g_clear_error(&error); max_fps = 30; }
     } else if (error) g_clear_error(&error);
     if (max_fps < DISPLAY_FPS_MIN || max_fps > DISPLAY_FPS_MAX) max_fps = 30;
-    g_key_file_unref(key_file);
+    g_key_file_free(key_file);
     fprintf(stderr, "KindleHF: display settings mode=%s max_fps=%d\n", fbink_mode ? "FBInk" : "GTK2", max_fps);
     fflush(stderr);
 }
@@ -863,11 +979,17 @@ static void save_display_settings(void) {
     g_key_file_load_from_file(key_file, SETTINGS_PATH, G_KEY_FILE_KEEP_COMMENTS, NULL);
     g_key_file_set_boolean(key_file, "General", "fbink_mode", fbink_mode != 0);
     g_key_file_set_integer(key_file, "General", "max_fps", max_fps);
-    if (!g_key_file_save_to_file(key_file, SETTINGS_PATH, &error)) {
-        fprintf(stderr, "KindleHF: could not save display settings: %s\n", error ? error->message : "unknown error");
+    {
+        gsize data_length = 0;
+        gchar *data = g_key_file_to_data(key_file, &data_length, &error);
+        if (!data || !g_file_set_contents(SETTINGS_PATH, data, (gssize)data_length, &error)) {
+            fprintf(stderr, "KindleHF: could not save display settings: %s\n",
+                    error ? error->message : "unknown error");
+        }
+        if (data) g_free(data);
         if (error) g_error_free(error);
     }
-    g_key_file_unref(key_file);
+    g_key_file_free(key_file);
 }
 static void on_fps_scale_changed(GtkRange *range, gpointer user_data) {
     char value[32];
