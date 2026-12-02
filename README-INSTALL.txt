@@ -38,7 +38,7 @@ CONTROLS
 --------
 Main window:
 - Open Game: choose an NES or SNES ROM.
-- Options: choose GTK2 (cleaner image, less ghosting) or FBInk direct mode (faster updates, more ghosting), and set maximum display FPS from 1 to 60 (default 30). Settings are saved in /mnt/us/nes/config.ini.
+- Options: choose FBInk direct mode (faster updates, more ghosting; default) or GTK2 (cleaner image, less ghosting), and set maximum display FPS from 1 to 60 (default 30). Settings are saved in /mnt/us/nes/config.ini.
 - Fullscreen: toggle the GTK2 main window.
 - Quit: exit the emulator.
 
@@ -63,7 +63,7 @@ The current Kindle reports one multitouch slot, so simultaneous multi-finger but
 NOTES AND LIMITATIONS
 ---------------------
 - Audio is disabled.
-- Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated.
+- Save states are not wired into the frontend. SNES battery-backed SRAM is automatically loaded from and saved to /mnt/us/nes/saves/<ROM name>.srm when a game starts and when it is unloaded.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
 - Display FPS is adjustable from 1–60. This is a maximum update target; actual panel refresh is hardware- and mode-dependent. GTK2 is the default cleaner-image mode; FBInk direct mode trades image quality for faster updates.
