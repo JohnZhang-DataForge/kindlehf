@@ -515,7 +515,10 @@ static void close_display_settings_panel(int apply) {
 
     display_settings_open = 0;
     display_settings_save_error = 0;
-    draw_game_menu();
+    /* Repaint the complete paused game screen so no pixels from the larger
+       settings panel remain underneath the smaller game-options panel. */
+    draw_game_ui();
+    render_game(1);
 }
 
 static void update_game_viewport(int source_width, int source_height) {
