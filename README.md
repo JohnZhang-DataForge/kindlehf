@@ -6,11 +6,11 @@ The GTK2 shell, ROM picker, touchscreen handling, and FBInk framebuffer renderer
 
 - **NES:** pinned xboot/libxnes core, with the repository's mapper compatibility patch.
 - **SNES:** pinned Snes9x libretro core, built as an optional shared library and loaded at runtime through the libretro ABI. It is not statically linked into the frontend.
-- **Display:** FBInk raw framebuffer output for gameplay; Kindle GTK2/X11 window for the ROM picker.
+- **Display:** GTK2/X11 gameplay rendering by default for cleaner e-ink updates, with optional direct FBInk mode for faster updates and more ghosting.
 - **Input:** Linux evdev touchscreen.
-- **UI:** GTK2 Open Game / Options / Fullscreen / Quit toolbar, plus a touch-friendly file picker.
+- **UI:** GTK2 Open Game / Display Options / Fullscreen / Quit toolbar, plus in-game display settings and a touch-friendly file picker.
 - **Audio:** disabled.
-- **E-ink:** seven emulated frames per display update; monochrome Bayer conversion and A2 game updates. This is not 60 Hz display output.
+- **E-ink:** emulation advances one core frame at a time; display updates have an adjustable 1–60 FPS cap (default 30). GTK2 delegates refresh behavior to Kindle OS; FBInk uses direct A2 updates and produces more ghosting. Neither mode guarantees the panel itself refreshes at the selected rate.
 
 **Snes9x license restriction:** the optional SNES core is provided under its upstream non-commercial/personal-use license, not the project's GPL license. Do not use it in a commercial product or commercial bundle without permission from the Snes9x copyright holders. See [THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt](THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt).
 
@@ -54,7 +54,7 @@ Toolchain: `arm-kindlehf-linux-gnueabihf`, KOReader koxtoolchain 2026.08, plus K
 
 The launcher stages both the executable and optional SNES shared library under `/var/tmp` before starting the app because Kindle USB storage may be mounted `noexec`. It exports `KINDLEHF_SNES_CORE` to point at the staged core. If the SNES library is absent, NES games remain available and SNES games report a clear load error.
 
-The frontend advances the active core in bounded GLib timer callbacks while keeping the GTK2 main loop active. This avoids starving X11/GTK event dispatch after a ROM is selected. Runtime diagnostics are written to `/mnt/us/nes/nes.log`; SNES battery-save behavior and real-device performance still need validation.
+The frontend advances the active core one frame per GLib timer callback while keeping the GTK2 main loop active. Display refresh pacing is separate from emulation pacing and is controlled by the Display Settings FPS slider. Settings persist in `/mnt/us/nes/config.ini`; runtime diagnostics are written to `/mnt/us/nes/nes.log`.
 
 ## Current limitations
 
@@ -62,7 +62,7 @@ The frontend advances the active core in bounded GLib timer callbacks while keep
 - Save states are not wired into the frontend. SNES battery-backed save persistence has not yet been validated on a Kindle.
 - SNES core options are left at upstream defaults; the current frontend does not expose the Snes9x option menu.
 - Touchscreen discovery and coordinate orientation use FBInk device quirks and generic evdev ABS/BTN_TOUCH events. Physical Kindle testing is required to confirm event-node selection and touch calibration.
-- The e-ink display is updated in batches; emulation cadence and display refresh cadence are separate.
+- The maximum FPS value is a display-update target, not a promise of physical panel refresh rate. Actual speed depends on the Kindle panel, refresh backend, and SNES game workload.
 - A successful cross-build and mock-libretro test do not prove that all commercial or homebrew games run correctly on a physical Kindle.
 
 ## ROM loading troubleshooting
