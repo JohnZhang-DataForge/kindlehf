@@ -231,7 +231,8 @@ static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T w
     }
     if (rc < 0) return rc;
     display_submit_count++;
-    if (waveform == WFM_GC16) (void)fbink_wait_for_complete(fbfd, 0U);
+    /* Do not block the GTK/touch event loop waiting for a full GC16 waveform.
+       FBInk has already submitted the update; input polling can continue. */
     return rc;
 }
 
