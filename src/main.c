@@ -66,6 +66,7 @@ static uint64_t perf_core_ns, perf_video_callback_ns, perf_render_ns;
 static uint64_t perf_blit_ns, perf_refresh_ns, perf_window_start_ns, perf_cpu_start_ns;
 static unsigned perf_core_frames, perf_render_frames;
 static uint64_t monotonic_ns(void);
+static void release_framebuffer_memory(void);
 
 #define MAX_TOUCH_POINTS 10
 struct TouchPoint {
@@ -1098,11 +1099,27 @@ static void on_fullscreen_toggled(GtkToggleButton *button, gpointer user_data) {
     else gtk_window_unfullscreen(window);
 }
 
+
+static const char *display_settings_path(void) {
+    const char *override = getenv("KINDLEHF_SETTINGS_PATH");
+    return (override && *override) ? override : SETTINGS_PATH;
+}
+
+static void release_framebuffer_memory(void) {
+    if (!fb_mem) return;
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    free(fb_mem);
+#else
+    munmap(fb_mem, fb_mem_len);
+#endif
+    fb_mem = NULL;
+}
+
 static void load_display_settings(void) {
     GKeyFile *key_file = g_key_file_new();
     GError *error = NULL;
     int settings_version = 0;
-    if (g_key_file_load_from_file(key_file, SETTINGS_PATH, G_KEY_FILE_KEEP_COMMENTS, &error)) {
+    if (g_key_file_load_from_file(key_file, display_settings_path(), G_KEY_FILE_KEEP_COMMENTS, &error)) {
         settings_version = g_key_file_get_integer(key_file, "General", "settings_version", &error);
         if (error) { g_clear_error(&error); settings_version = 0; }
         if (settings_version >= 2) {
@@ -1128,10 +1145,10 @@ static void load_display_settings(void) {
 static int save_display_settings(void) {
     FILE *file;
     int failed = 0;
-    file = fopen(SETTINGS_PATH, "w");
+    file = fopen(display_settings_path(), "w");
     if (!file) {
         fprintf(stderr, "KindleHF: cannot save display settings to %s: %s\n",
-                SETTINGS_PATH, strerror(errno));
+                display_settings_path(), strerror(errno));
         fflush(stderr);
         return -1;
     }
@@ -1148,7 +1165,7 @@ static int save_display_settings(void) {
         return -1;
     }
     fprintf(stderr, "KindleHF: saved display settings mode=%s max_fps=%d to %s\n",
-            fbink_mode ? "FBInk" : "GTK2", max_fps, SETTINGS_PATH);
+            fbink_mode ? "FBInk" : "GTK2", max_fps, display_settings_path());
     fflush(stderr);
     return 0;
 }
@@ -1448,7 +1465,7 @@ int main(int argc, char **argv) {
     }
 
     screen_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
-    if (!screen_buf) { munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
+    if (!screen_buf) { release_framebuffer_memory(); fbink_close(fbfd); return 2; }
     /* Reserve a clean top toolbar and a separate bottom controller zone.
        The old fallback moved the game to y=30, causing it to overwrite the
        lower half of BACK/MENU/PAUSE on a 600x800 Kindle screen. */
@@ -1518,7 +1535,7 @@ int main(int argc, char **argv) {
     if (game_window) gtk_widget_destroy(game_window);
     if (main_window) gtk_widget_destroy(main_window);
     fbink_cls(fbfd, &fb_cfg, NULL, false);
-    if (fb_mem) { munmap(fb_mem, fb_mem_len); fb_mem = NULL; }
+    release_framebuffer_memory();
     fbink_close(fbfd);
     free(game_buf);
     free(screen_buf);
