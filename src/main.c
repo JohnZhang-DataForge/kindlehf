@@ -817,7 +817,6 @@ static int open_touch_device(void) {
 }
 
 #endif
-}
 static int scale_axis(int v, int minv, int maxv, int outmax) {
     if (maxv <= minv) return 0;
     if (v < minv) v = minv;
