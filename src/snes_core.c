@@ -3,12 +3,16 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include <libretro.h>
 
@@ -35,6 +39,8 @@ typedef struct {
     void (*run)(void);
     void (*get_av_info)(struct retro_system_av_info *);
     void (*set_controller_port_device)(unsigned, unsigned);
+    void *(*get_memory_data)(unsigned);
+    size_t (*get_memory_size)(unsigned);
     int initialized;
     int game_loaded;
     enum retro_pixel_format pixel_format;
@@ -49,6 +55,8 @@ static int g_frame_valid;
 static uint64_t g_frame_time_ns = 16627700ULL;
 static uint64_t g_video_callback_ns_total;
 static uint64_t g_last_core_ns, g_last_video_callback_ns;
+static char g_save_path[1024];
+static const char *snes_save_directory(void);
 
 static uint64_t snes_monotonic_ns(void) {
     struct timespec ts;
@@ -168,7 +176,7 @@ static bool snes_environment(unsigned command, void *data) {
         if (data) { *(const char **)data = SNES_SYSTEM_DIR; return true; }
         return false;
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-        if (data) { *(const char **)data = SNES_SAVE_DIR; return true; }
+        if (data) { *(const char **)data = snes_save_directory(); return true; }
         return false;
     case RETRO_ENVIRONMENT_GET_CONTENT_DIRECTORY:
         if (data) { *(const char **)data = SNES_CONTENT_DIR; return true; }
@@ -270,6 +278,108 @@ static int read_rom(const char *path, uint8_t **buffer, size_t *size,
     return 0;
 }
 
+
+static const char *snes_save_directory(void) {
+    const char *override = getenv("KINDLEHF_SAVE_DIR");
+    return (override && *override) ? override : SNES_SAVE_DIR;
+}
+
+static int make_save_path(const char *rom_path) {
+    const char *base, *dot, *directory = snes_save_directory();
+    char filename[192];
+    size_t i, out = 0;
+    if (!rom_path || !*rom_path) return -1;
+    base = strrchr(rom_path, '/');
+    base = base ? base + 1 : rom_path;
+    dot = strrchr(base, '.');
+    if (dot && dot != base) {
+        size_t stem_len = (size_t)(dot - base);
+        if (stem_len >= sizeof(filename)) stem_len = sizeof(filename) - 1;
+        for (i = 0; i < stem_len && out + 1 < sizeof(filename); i++) {
+            unsigned char ch = (unsigned char)base[i];
+            filename[out++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '_';
+        }
+    } else {
+        for (i = 0; base[i] && out + 1 < sizeof(filename); i++) {
+            unsigned char ch = (unsigned char)base[i];
+            filename[out++] = (isalnum(ch) || ch == '-' || ch == '_') ? (char)ch : '_';
+        }
+    }
+    if (!out) filename[out++] = 'g';
+    filename[out] = '\0';
+    if (snprintf(g_save_path, sizeof(g_save_path), "%s/%s.srm", directory, filename) >= (int)sizeof(g_save_path)) {
+        g_save_path[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
+static void load_save_ram(void) {
+    void *memory;
+    size_t memory_size, bytes_read;
+    FILE *file;
+    if (!g_core.game_loaded || !g_core.get_memory_data || !g_core.get_memory_size || !g_save_path[0]) return;
+    memory_size = g_core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    memory = g_core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    if (!memory || !memory_size) {
+        fprintf(stderr, "SNES: core reports no battery-backed save RAM\n");
+        fflush(stderr);
+        return;
+    }
+    file = fopen(g_save_path, "rb");
+    if (!file) {
+        if (errno != ENOENT) {
+            fprintf(stderr, "SNES: cannot open save %s: %s\n", g_save_path, strerror(errno));
+            fflush(stderr);
+        }
+        return;
+    }
+    bytes_read = fread(memory, 1, memory_size, file);
+    if (ferror(file))
+        fprintf(stderr, "SNES: error reading save %s: %s\n", g_save_path, strerror(errno));
+    else
+        fprintf(stderr, "SNES: loaded %lu/%lu save RAM bytes from %s\n",
+                (unsigned long)bytes_read, (unsigned long)memory_size, g_save_path);
+    fclose(file);
+    fflush(stderr);
+}
+
+static void save_save_ram(void) {
+    void *memory;
+    size_t memory_size, bytes_written;
+    FILE *file;
+    const char *directory = snes_save_directory();
+    if (!g_core.game_loaded || !g_core.get_memory_data || !g_core.get_memory_size || !g_save_path[0]) return;
+    memory_size = g_core.get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    memory = g_core.get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    if (!memory || !memory_size) {
+        fprintf(stderr, "SNES: no save RAM to write for current game\n");
+        fflush(stderr);
+        return;
+    }
+    if (mkdir(directory, 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "SNES: cannot create save directory %s: %s\n", directory, strerror(errno));
+        fflush(stderr);
+        return;
+    }
+    file = fopen(g_save_path, "wb");
+    if (!file) {
+        fprintf(stderr, "SNES: cannot write save %s: %s\n", g_save_path, strerror(errno));
+        fflush(stderr);
+        return;
+    }
+    bytes_written = fwrite(memory, 1, memory_size, file);
+    if (bytes_written != memory_size || fflush(file) != 0 || fsync(fileno(file)) != 0) {
+        fprintf(stderr, "SNES: incomplete save %s (%lu/%lu bytes): %s\n",
+                g_save_path, (unsigned long)bytes_written, (unsigned long)memory_size, strerror(errno));
+    } else {
+        fprintf(stderr, "SNES: saved %lu bytes to %s\n", (unsigned long)bytes_written, g_save_path);
+    }
+    if (fclose(file) != 0)
+        fprintf(stderr, "SNES: close failed for save %s: %s\n", g_save_path, strerror(errno));
+    fflush(stderr);
+}
+
 #define LOAD_CORE_SYMBOL(member, symbol_name) do { \
     void *symbol_address; \
     const char *symbol_error; \
@@ -326,6 +436,8 @@ int snes_core_load(const char *core_path, const char *rom_path,
     LOAD_CORE_SYMBOL(run, "retro_run");
     LOAD_CORE_SYMBOL(get_av_info, "retro_get_system_av_info");
     LOAD_CORE_SYMBOL(set_controller_port_device, "retro_set_controller_port_device");
+    LOAD_CORE_SYMBOL(get_memory_data, "retro_get_memory_data");
+    LOAD_CORE_SYMBOL(get_memory_size, "retro_get_memory_size");
 
     if (g_core.api_version() != RETRO_API_VERSION) {
         set_error(error, error_size, "SNES core API mismatch (expected %u, got %u).",
@@ -358,6 +470,8 @@ int snes_core_load(const char *core_path, const char *rom_path,
     }
     free(rom_data);
     g_core.game_loaded = 1;
+    if (make_save_path(rom_path) == 0) load_save_ram();
+    else fprintf(stderr, "SNES: save path too long; battery saves disabled for %s\n", rom_path);
 
     memset(&av, 0, sizeof(av));
     g_core.get_av_info(&av);
@@ -380,12 +494,14 @@ int snes_core_load(const char *core_path, const char *rom_path,
 }
 
 void snes_core_unload(void) {
+    save_save_ram();
     if (g_core.game_loaded && g_core.unload_game) g_core.unload_game();
     g_core.game_loaded = 0;
     if (g_core.initialized && g_core.deinit) g_core.deinit();
     g_core.initialized = 0;
     if (g_core.handle) dlclose(g_core.handle);
     memset(&g_core, 0, sizeof(g_core));
+    g_save_path[0] = '\0';
     g_buttons = 0;
     g_frame_valid = 0;
     g_frame_width = g_frame_height = 0;
