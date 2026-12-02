@@ -15,7 +15,7 @@ INSTALL
 2. Copy the "documents" and "nes" folders from this ZIP to the Kindle storage root. Merge with existing folders if prompted; do not delete existing files.
 3. Keep legally obtained, unmodified ROM files anywhere under /mnt/us, including nested folders. No nes/roms staging folder is required.
 4. Safely eject the Kindle.
-5. Return to the Kindle library and tap "KindleHF Emulator". The GTK2 main window appears; tap "Open Game" to choose a ROM.
+5. Return to the Kindle library and tap "KindleHF Emulator". The GTK2 launcher window appears; tap "Open Game" to choose a ROM.
 
 EXPECTED DEVICE PATHS
 ---------------------
@@ -66,7 +66,7 @@ NOTES AND LIMITATIONS
 - Save states are not wired into the frontend. SNES battery-backed SRAM is automatically loaded from and saved to /mnt/us/nes/saves/<ROM name>.srm when a game starts and when it is unloaded.
 - The SNES core is a separate optional Snes9x libretro shared library. If it is missing, NES remains available but SNES ROMs cannot start.
 - Snes9x is licensed for non-commercial/personal use only. Commercial users must obtain permission from the copyright holders. The license text is included at THIRD_PARTY_LICENSES/Snes9x-NONCOMMERCIAL.txt.
-- Display FPS is adjustable from 1–60. This is a maximum update target; actual panel refresh is hardware- and mode-dependent. GTK2 is the default cleaner-image mode; FBInk direct mode trades image quality for faster updates.
+- Display FPS is adjustable from 1–60. This is a maximum update target; actual panel refresh is hardware- and mode-dependent. FBInk direct is the default known-good mode; GTK2 is optional and needs physical Kindle validation.
 - Cross-compilation and host tests do not replace testing on a physical Kindle.
 
 TROUBLESHOOTING
