@@ -54,7 +54,7 @@ static int settings_dialog_open, touch_reset_requested;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns, next_display_update_ns;
-static int fbink_mode = 0;
+static int fbink_mode = 1; /* Keep the previously working direct-FBInk renderer as default. */
 static int max_fps = 30;
 static void show_display_settings_dialog(GtkWindow *parent);
 static uint16_t scale_x_map[SCALE_MAP_MAX_DIM], scale_y_map[SCALE_MAP_MAX_DIM];
@@ -961,36 +961,58 @@ static void on_fullscreen_toggled(GtkToggleButton *button, gpointer user_data) {
 static void load_display_settings(void) {
     GKeyFile *key_file = g_key_file_new();
     GError *error = NULL;
+    int settings_version = 0;
     if (g_key_file_load_from_file(key_file, SETTINGS_PATH, G_KEY_FILE_KEEP_COMMENTS, &error)) {
-        gboolean direct = g_key_file_get_boolean(key_file, "General", "fbink_mode", &error);
-        if (!error) fbink_mode = direct ? 1 : 0;
-        else { g_clear_error(&error); fbink_mode = 0; }
-        max_fps = g_key_file_get_integer(key_file, "General", "max_fps", &error);
-        if (error) { g_clear_error(&error); max_fps = 30; }
-    } else if (error) g_clear_error(&error);
+        settings_version = g_key_file_get_integer(key_file, "General", "settings_version", &error);
+        if (error) { g_clear_error(&error); settings_version = 0; }
+        if (settings_version >= 2) {
+            fbink_mode = g_key_file_get_boolean(key_file, "General", "fbink_mode", &error) ? 1 : 0;
+            if (error) { g_clear_error(&error); fbink_mode = 1; }
+            max_fps = g_key_file_get_integer(key_file, "General", "max_fps", &error);
+            if (error) { g_clear_error(&error); max_fps = 30; }
+        } else {
+            fbink_mode = 1;
+            max_fps = 30;
+            fprintf(stderr, "KindleHF: migrating old display settings to safe FBInk default\n");
+        }
+    } else if (error) {
+        g_clear_error(&error);
+    }
     if (max_fps < DISPLAY_FPS_MIN || max_fps > DISPLAY_FPS_MAX) max_fps = 30;
     g_key_file_free(key_file);
-    fprintf(stderr, "KindleHF: display settings mode=%s max_fps=%d\n", fbink_mode ? "FBInk" : "GTK2", max_fps);
+    fprintf(stderr, "KindleHF: display settings mode=%s max_fps=%d\n",
+            fbink_mode ? "FBInk" : "GTK2", max_fps);
     fflush(stderr);
 }
-static void save_display_settings(void) {
-    GKeyFile *key_file = g_key_file_new();
-    GError *error = NULL;
-    g_key_file_load_from_file(key_file, SETTINGS_PATH, G_KEY_FILE_KEEP_COMMENTS, NULL);
-    g_key_file_set_boolean(key_file, "General", "fbink_mode", fbink_mode != 0);
-    g_key_file_set_integer(key_file, "General", "max_fps", max_fps);
-    {
-        gsize data_length = 0;
-        gchar *data = g_key_file_to_data(key_file, &data_length, &error);
-        if (!data || !g_file_set_contents(SETTINGS_PATH, data, (gssize)data_length, &error)) {
-            fprintf(stderr, "KindleHF: could not save display settings: %s\n",
-                    error ? error->message : "unknown error");
-        }
-        if (data) g_free(data);
-        if (error) g_error_free(error);
+
+static int save_display_settings(void) {
+    FILE *file;
+    int failed = 0;
+    file = fopen(SETTINGS_PATH, "w");
+    if (!file) {
+        fprintf(stderr, "KindleHF: cannot save display settings to %s: %s\n",
+                SETTINGS_PATH, strerror(errno));
+        fflush(stderr);
+        return -1;
     }
-    g_key_file_free(key_file);
+    if (fprintf(file, "[General]\nsettings_version=2\nfbink_mode=%s\nmax_fps=%d\n",
+                fbink_mode ? "true" : "false", max_fps) < 0)
+        failed = 1;
+    if (fflush(file) != 0) failed = 1;
+    if (fsync(fileno(file)) != 0) failed = 1;
+    if (fclose(file) != 0) failed = 1;
+    if (failed) {
+        fprintf(stderr, "KindleHF: display settings write failed for %s: %s\n",
+                SETTINGS_PATH, strerror(errno));
+        fflush(stderr);
+        return -1;
+    }
+    fprintf(stderr, "KindleHF: saved display settings mode=%s max_fps=%d to %s\n",
+            fbink_mode ? "FBInk" : "GTK2", max_fps, SETTINGS_PATH);
+    fflush(stderr);
+    return 0;
 }
+
 static void on_fps_scale_changed(GtkRange *range, gpointer user_data) {
     char value[32];
     snprintf(value, sizeof(value), "%d FPS", (int)(gtk_range_get_value(range) + 0.5));
@@ -1008,7 +1030,7 @@ static void show_display_settings_dialog(GtkWindow *parent) {
     gtk_label_set_line_wrap(GTK_LABEL(description), TRUE);
     gtk_misc_set_alignment(GTK_MISC(description), 0.0f, 0.5f);
     gtk_box_pack_start(GTK_BOX(box), description, FALSE, FALSE, 10);
-    fbink_check = gtk_check_button_new_with_label("FBInk direct mode (faster, more ghosting)");
+    fbink_check = gtk_check_button_new_with_label("FBInk direct mode (faster, more ghosting; recommended)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fbink_check), fbink_mode != 0);
     gtk_box_pack_start(GTK_BOX(box), fbink_check, FALSE, FALSE, 8);
     fps_title = gtk_label_new("Maximum display FPS");
@@ -1032,7 +1054,13 @@ static void show_display_settings_dialog(GtkWindow *parent) {
         max_fps = (int)(gtk_range_get_value(GTK_RANGE(fps_scale)) + 0.5);
         if (max_fps < DISPLAY_FPS_MIN) max_fps = DISPLAY_FPS_MIN;
         if (max_fps > DISPLAY_FPS_MAX) max_fps = DISPLAY_FPS_MAX;
-        save_display_settings();
+        if (save_display_settings() != 0) {
+            GtkWidget *error_dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL,
+                GTK_MESSAGE_ERROR, GTK_BUTTONS_OK,
+                "Could not save display settings. Check that Kindle USB storage is writable.");
+            gtk_dialog_run(GTK_DIALOG(error_dialog));
+            gtk_widget_destroy(error_dialog);
+        }
     }
     gtk_widget_destroy(dialog);
     if (response == GTK_RESPONSE_ACCEPT && in_game) {
@@ -1121,6 +1149,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "GTK2 initialization failed; check DISPLAY and Kindle X11 environment\n");
         return 4;
     }
+    gdk_rgb_init();
     if (!realpath(BROWSE_ROOT_DEFAULT, root_dir) ||
         !realpath(start_dir, resolved_start) ||
         !path_within_root(resolved_start, root_dir)) {
