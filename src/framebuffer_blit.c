@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 
 int nes_blit_gray8(uint8_t *framebuffer, size_t framebuffer_size,
                    uint32_t stride, uint32_t x_offset, uint32_t y_offset,
@@ -9,7 +10,7 @@ int nes_blit_gray8(uint8_t *framebuffer, size_t framebuffer_size,
                    const uint8_t *source, int source_width, int source_height,
                    int destination_x, int destination_y, int invert) {
     int64_t left, top, right, bottom;
-    int x, y;
+    int y;
 
     if (!framebuffer || !source || source_width <= 0 || source_height <= 0 ||
         stride == 0 || screen_width == 0 || screen_height == 0 ||
@@ -38,9 +39,13 @@ int nes_blit_gray8(uint8_t *framebuffer, size_t framebuffer_size,
             errno = ERANGE;
             return -1;
         }
-        for (x_bytes = 0; x_bytes < width; x_bytes++) {
-            uint8_t pixel = source[src_offset + x_bytes];
-            framebuffer[dst_offset + x_bytes] = invert ? (uint8_t)(255u - pixel) : pixel;
+        if (!invert) {
+            /* The normal Kindle path can copy each tightly packed row in one
+             * optimized libc operation instead of branching per pixel. */
+            memcpy(framebuffer + dst_offset, source + src_offset, width);
+        } else {
+            for (x_bytes = 0; x_bytes < width; x_bytes++)
+                framebuffer[dst_offset + x_bytes] = (uint8_t)(255u - source[src_offset + x_bytes]);
         }
     }
     return 0;

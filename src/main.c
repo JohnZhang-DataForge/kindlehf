@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <gtk/gtk.h>
+#include <gdk/gdkrgb.h>
 #include "file_picker.h"
 #include "rom_compat.h"
 #include "snes_core.h"
@@ -26,7 +27,10 @@
 #define BROWSE_ROOT_DEFAULT "/mnt/us"
 #define MAX_PATH_LEN 1024
 #define INPUT_SCAN_LIMIT 32
-#define DISPLAY_BATCH_FRAMES 7
+#define SCALE_MAP_MAX_DIM 2048
+#define SETTINGS_PATH "/mnt/us/nes/config.ini"
+#define DISPLAY_FPS_MIN 1
+#define DISPLAY_FPS_MAX 60
 
 static int fbfd = FBFD_AUTO;
 static FBInkConfig fb_cfg;
@@ -43,12 +47,26 @@ static char current_dir[MAX_PATH_LEN] = BROWSE_ROOT_DEFAULT;
 static struct xnes_ctx_t *nes;
 enum EmulatorSystem { SYSTEM_NONE, SYSTEM_NES, SYSTEM_SNES };
 static enum EmulatorSystem active_system = SYSTEM_NONE;
-static GtkWidget *main_window;
+static GtkWidget *main_window, *game_window, *game_drawing_area;
 static int picker_requested;
 static int in_game, paused, menu_open;
+static int display_settings_open, touch_reset_requested;
+static int display_settings_draft_fbink_mode, display_settings_draft_fps;
+static int display_settings_save_error;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
-static uint64_t next_game_update_ns;
+static uint64_t next_game_update_ns, next_display_update_ns;
+static int fbink_mode = 1; /* Keep the previously working direct-FBInk renderer as default. */
+static int max_fps = 30;
+static int save_display_settings(void);
+static void render_game(int full_refresh);
+static uint16_t scale_x_map[SCALE_MAP_MAX_DIM], scale_y_map[SCALE_MAP_MAX_DIM];
+static int scale_map_width, scale_map_height, scale_map_source_width, scale_map_source_height;
+static uint64_t perf_core_ns, perf_video_callback_ns, perf_render_ns;
+static uint64_t perf_blit_ns, perf_refresh_ns, perf_window_start_ns, perf_cpu_start_ns;
+static unsigned perf_core_frames, perf_render_frames;
+static uint64_t monotonic_ns(void);
+static void release_framebuffer_memory(void);
 
 #define MAX_TOUCH_POINTS 10
 struct TouchPoint {
@@ -148,60 +166,73 @@ static void center_text(uint8_t *buf, int w, int h, int y, const char *s, int sc
     draw_text(buf, w, h, (w - width) / 2, y, s, scale, c);
 }
 
+static void copy_gray_rect_to_screen(const uint8_t *src, int w, int h, int x, int y) {
+    int src_x = 0, src_y = 0, src_stride = w, row;
+    if (!src || !screen_buf || w <= 0 || h <= 0) return;
+    if (src == screen_buf) return;
+    if (x < 0) { src_x = -x; w -= src_x; x = 0; }
+    if (y < 0) { src_y = -y; h -= src_y; y = 0; }
+    if (x >= screen_w || y >= screen_h) return;
+    if (w > screen_w - x) w = screen_w - x;
+    if (h > screen_h - y) h = screen_h - y;
+    if (w <= 0 || h <= 0) return;
+    for (row = 0; row < h; row++)
+        memcpy(screen_buf + (size_t)(y + row) * screen_w + x,
+               src + (size_t)(src_y + row) * src_stride + src_x,
+               (size_t)w);
+}
+static gboolean on_game_expose(GtkWidget *widget, GdkEventExpose *event, gpointer user_data) {
+    GdkRectangle area;
+    int x, y, w, h;
+    (void)user_data;
+    if (!screen_buf || !widget->window || !event) return TRUE;
+    area = event->area;
+    x = MAX(0, area.x); y = MAX(0, area.y);
+    w = MIN(area.width - (x - area.x), screen_w - x);
+    h = MIN(area.height - (y - area.y), screen_h - y);
+    if (w > 0 && h > 0)
+        gdk_draw_gray_image(widget->window, widget->style->fg_gc[GTK_STATE_NORMAL],
+                            x, y, w, h, GDK_RGB_DITHER_NONE,
+                            screen_buf + (size_t)y * screen_w + x, screen_w);
+    return TRUE;
+}
+static gboolean on_game_window_delete(GtkWidget *widget, GdkEvent *event, gpointer user_data) {
+    (void)widget; (void)event; (void)user_data;
+    return TRUE;
+}
 static int show_raw(uint8_t *buf, int w, int h, int x, int y, WFM_MODE_INDEX_T waveform) {
     FBInkConfig cfg = fb_cfg;
     int rc;
-
-    if (!fb_mem || fb_state.bpp != 8) {
-        errno = ENODEV;
-        fprintf(stderr, "NES: framebuffer is not mapped for 8-bpp output\n");
-        return -1;
+    if (!fbink_mode) {
+        uint64_t present_start = monotonic_ns();
+        copy_gray_rect_to_screen(buf, w, h, x, y);
+        if (game_drawing_area && GTK_WIDGET_REALIZED(game_drawing_area))
+            gtk_widget_queue_draw_area(game_drawing_area, x, y, w, h);
+        if (active_system == SYSTEM_SNES && waveform == WFM_A2)
+            perf_refresh_ns += monotonic_ns() - present_start;
+        return 0;
     }
-    if (nes_blit_gray8(fb_mem, fb_mem_len, fb_line_length, fb_xoffset, fb_yoffset,
-                       (uint32_t)screen_w, (uint32_t)screen_h, buf, w, h, x, y,
-                       fb_state.inverted_grayscale) < 0) {
-        fprintf(stderr, "NES: direct framebuffer copy failed: %s\n", strerror(errno));
-        fflush(stderr);
-        return -1;
+    if (!fb_mem || fb_state.bpp != 8) { errno = ENODEV; return -1; }
+    {
+        uint64_t blit_start = monotonic_ns();
+        if (nes_blit_gray8(fb_mem, fb_mem_len, fb_line_length, fb_xoffset, fb_yoffset,
+                           (uint32_t)screen_w, (uint32_t)screen_h, buf, w, h, x, y,
+                           fb_state.inverted_grayscale) < 0) return -1;
+        if (active_system == SYSTEM_SNES && waveform == WFM_A2)
+            perf_blit_ns += monotonic_ns() - blit_start;
     }
-
-    /* FBInk's Kindle firmware build is MINIMAL and compiles image blitting out.
-       Copy pixels ourselves, then ask FBInk only to submit the e-ink refresh. */
     cfg.is_flashing = false;
     cfg.wfm_mode = waveform;
-    rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
-    if (rc < 0) {
-        fprintf(stderr, "NES: framebuffer refresh failed (%d): %s\n", rc, strerror(errno));
-        fflush(stderr);
-        return rc;
+    {
+        uint64_t refresh_start = monotonic_ns();
+        rc = fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &cfg);
+        if (active_system == SYSTEM_SNES && waveform == WFM_A2)
+            perf_refresh_ns += monotonic_ns() - refresh_start;
     }
-    if (display_submit_count < 3) {
-        fprintf(stderr, "NES: framebuffer refresh submitted rect=%d,%d %dx%d waveform=%d\n",
-                x, y, w, h, (int)waveform);
-        fflush(stderr);
-    }
+    if (rc < 0) return rc;
     display_submit_count++;
-
-    /*
-     * Fence full-quality e-ink updates before allowing subsequent A2 game
-     * frames. On Kindle the EPDC queues/merges updates asynchronously.
-     * Without this wait, the first partial game refresh can race the initial
-     * full-screen GC16 refresh; the controller then appears only after a
-     * later full refresh (e.g. when the user taps PAUSE).
-     *
-     * FBInk documents marker 0 as "the last update submitted by this session".
-     */
-    if (waveform == WFM_GC16) {
-        int wait_rc = fbink_wait_for_complete(fbfd, 0U);
-        if (wait_rc < 0) {
-            fprintf(stderr, "NES: GC16 refresh completion wait returned %d; continuing\\n",
-                    wait_rc);
-            fflush(stderr);
-        } else if (display_submit_count <= 3) {
-            fprintf(stderr, "NES: GC16 refresh completed before next update\\n");
-            fflush(stderr);
-        }
-    }
+    /* Do not block the GTK/touch event loop waiting for a full GC16 waveform.
+       FBInk has already submitted the update; input polling can continue. */
     return rc;
 }
 
@@ -289,6 +320,9 @@ static int load_rom_path(const char *path, char *error, size_t error_size) {
                     (error && error_size && error[0]) ? error : "unknown error");
             return -1;
         }
+        perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
+        perf_blit_ns = perf_refresh_ns = perf_window_start_ns = perf_cpu_start_ns = 0;
+        perf_core_frames = perf_render_frames = 0;
         active_system = SYSTEM_SNES;
     } else {
         if (error && error_size)
@@ -370,25 +404,132 @@ static void draw_game_ui(void) {
 }
 
 static void draw_game_menu(void) {
-    int pw = screen_w * 80 / 100, ph = screen_h * 48 / 100;
+    int pw = screen_w * 80 / 100, ph = screen_h * 60 / 100;
     int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
-    int bw = pw - 48, bh = ph / 6;
+    int bw = pw - 48, bh = ph / 7;
+    const int row_y[4] = { ph / 5, (ph * 2) / 5, (ph * 3) / 5, (ph * 4) / 5 };
+    const char *labels[4] = { "RESUME", "DISPLAY SETTINGS", "BACK TO LIBRARY", "QUIT EMULATOR" };
     uint8_t *panel = (uint8_t *)malloc((size_t)pw * ph);
+    int i;
     if (!panel) return;
     memset(panel, 255, (size_t)pw * ph);
     rect(panel, pw, ph, 0, 0, pw, ph, 0);
-    center_text(panel, pw, ph, 24, "GAME OPTIONS", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/4, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/4, bw, bh, 0);
-    center_text(panel, pw, ph, ph/4 + bh/2 - 7, "RESUME", 2, 0);
-    fill_rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, ph/2 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, ph/2 + bh/2 - 15, "BACK TO LIBRARY", 2, 0);
-    fill_rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 230);
-    rect(panel, pw, ph, 24, (ph*3)/4 - 8, bw, bh, 0);
-    center_text(panel, pw, ph, (ph*3)/4 + bh/2 - 15, "QUIT EMULATOR", 2, 0);
+    center_text(panel, pw, ph, 20, "GAME OPTIONS", 2, 0);
+    for (i = 0; i < 4; i++) {
+        fill_rect(panel, pw, ph, 24, row_y[i], bw, bh, 230);
+        rect(panel, pw, ph, 24, row_y[i], bw, bh, 0);
+        center_text(panel, pw, ph, row_y[i] + bh / 2 - 7, labels[i], 2, 0);
+    }
     show_raw(panel, pw, ph, px, py, WFM_GC16);
     free(panel);
+}
+
+
+
+static void draw_settings_button(uint8_t *panel, int pw, int ph, int x, int y,
+                                 int w, int h, const char *label, int selected) {
+    fill_rect(panel, pw, ph, x, y, w, h, selected ? 0 : 232);
+    rect(panel, pw, ph, x, y, w, h, 0);
+    draw_text(panel, pw, ph, x + (w - ((int)strlen(label) * 12 - 2)) / 2,
+              y + (h - 14) / 2, label, 2, selected ? 255 : 0);
+}
+
+static void draw_display_settings_panel(void) {
+    int pw = screen_w * 86 / 100, ph = screen_h * 64 / 100;
+    int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
+    int margin = pw * 8 / 100, button_w = pw * 38 / 100;
+    int mode_y = ph * 29 / 100, mode_h = ph * 12 / 100;
+    int fps_y = ph * 55 / 100, fps_h = ph * 12 / 100;
+    int action_y = ph * 78 / 100, action_h = ph * 12 / 100;
+    int fps_less_x = margin, fps_more_x = pw - margin - button_w;
+    char fps_label[24];
+    uint8_t *panel;
+
+    if (pw < 300 || ph < 300) {
+        fprintf(stderr, "KindleHF: display settings panel is too small for %dx%d screen\n", screen_w, screen_h);
+        fflush(stderr);
+        return;
+    }
+    panel = (uint8_t *)malloc((size_t)pw * ph);
+    if (!panel) {
+        fprintf(stderr, "KindleHF: cannot allocate display settings panel\n");
+        fflush(stderr);
+        return;
+    }
+    memset(panel, 255, (size_t)pw * ph);
+    rect(panel, pw, ph, 0, 0, pw, ph, 0);
+    center_text(panel, pw, ph, ph * 6 / 100, "DISPLAY SETTINGS", 2, 0);
+    draw_text(panel, pw, ph, margin, ph * 20 / 100, "RENDER MODE", 2, 0);
+    draw_settings_button(panel, pw, ph, margin, mode_y, button_w, mode_h,
+                         "FBINK", display_settings_draft_fbink_mode);
+    draw_settings_button(panel, pw, ph, pw - margin - button_w, mode_y, button_w, mode_h,
+                         "GTK2", !display_settings_draft_fbink_mode);
+
+    draw_text(panel, pw, ph, margin, ph * 46 / 100, "MAX DISPLAY FPS", 2, 0);
+    draw_settings_button(panel, pw, ph, fps_less_x, fps_y, button_w, fps_h, "LOWER", 0);
+    draw_settings_button(panel, pw, ph, fps_more_x, fps_y, button_w, fps_h, "HIGHER", 0);
+    snprintf(fps_label, sizeof(fps_label), "%d FPS", display_settings_draft_fps);
+    center_text(panel, pw, ph, fps_y + (fps_h - 14) / 2, fps_label, 2, 0);
+
+    draw_settings_button(panel, pw, ph, margin, action_y, button_w, action_h, "CANCEL", 0);
+    draw_settings_button(panel, pw, ph, pw - margin - button_w, action_y, button_w, action_h, "APPLY", 1);
+    if (display_settings_save_error)
+        center_text(panel, pw, ph, ph * 94 / 100, "SAVE FAILED", 1, 0);
+    else
+        center_text(panel, pw, ph, ph * 94 / 100, "APPLY TO SAVE", 1, 0);
+
+    show_raw(panel, pw, ph, px, py, WFM_GC16);
+    free(panel);
+}
+
+static void open_display_settings_panel(void) {
+    display_settings_draft_fbink_mode = fbink_mode;
+    display_settings_draft_fps = max_fps;
+    display_settings_save_error = 0;
+    display_settings_open = 1;
+    fprintf(stderr, "KindleHF: in-game display settings opened\n");
+    fflush(stderr);
+    draw_display_settings_panel();
+}
+
+static void close_display_settings_panel(int apply) {
+    int old_fbink_mode = fbink_mode;
+    int old_max_fps = max_fps;
+
+    if (apply) {
+        fbink_mode = display_settings_draft_fbink_mode;
+        max_fps = display_settings_draft_fps;
+        if (save_display_settings() != 0) {
+            fbink_mode = old_fbink_mode;
+            max_fps = old_max_fps;
+            display_settings_save_error = 1;
+            draw_display_settings_panel();
+            return;
+        }
+        if (old_fbink_mode != fbink_mode) {
+            if (fbink_mode) {
+                if (game_window) gtk_widget_hide(game_window);
+            } else if (game_window) {
+                gtk_widget_show_all(game_window);
+                gtk_window_fullscreen(GTK_WINDOW(game_window));
+            }
+        }
+        next_display_update_ns = monotonic_ns() +
+            (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
+        fprintf(stderr, "KindleHF: in-game display settings applied mode=%s max_fps=%d\n",
+                fbink_mode ? "FBInk" : "GTK2", max_fps);
+        fflush(stderr);
+    } else {
+        fprintf(stderr, "KindleHF: in-game display settings cancelled\n");
+        fflush(stderr);
+    }
+
+    display_settings_open = 0;
+    display_settings_save_error = 0;
+    /* Repaint the complete paused game screen so no pixels from the larger
+       settings panel remain underneath the smaller game-options panel. */
+    draw_game_ui();
+    render_game(1);
 }
 
 static void update_game_viewport(int source_width, int source_height) {
@@ -405,6 +546,31 @@ static void update_game_viewport(int source_width, int source_height) {
     game_x = (screen_w - game_w) / 2;
     game_y = 60 + (available_height - game_h) / 2;
 }
+
+/* Precompute nearest-neighbor coordinates only when the source geometry or
+ * viewport changes. This removes two integer divisions from every output
+ * pixel on the Cortex-A7 rendering path. */
+static int update_scaling_maps(unsigned source_width, unsigned source_height) {
+    int x, y;
+    if (game_w < 1 || game_h < 1 ||
+        game_w > SCALE_MAP_MAX_DIM || game_h > SCALE_MAP_MAX_DIM ||
+        source_width > UINT16_MAX || source_height > UINT16_MAX)
+        return 0;
+    if (scale_map_width != game_w || scale_map_height != game_h ||
+        scale_map_source_width != (int)source_width ||
+        scale_map_source_height != (int)source_height) {
+        for (x = 0; x < game_w; x++)
+            scale_x_map[x] = (uint16_t)(((uint64_t)(unsigned)x * source_width) / (unsigned)game_w);
+        for (y = 0; y < game_h; y++)
+            scale_y_map[y] = (uint16_t)(((uint64_t)(unsigned)y * source_height) / (unsigned)game_h);
+        scale_map_width = game_w;
+        scale_map_height = game_h;
+        scale_map_source_width = (int)source_width;
+        scale_map_source_height = (int)source_height;
+    }
+    return 1;
+}
+
 static void render_game(int full_refresh) {
     static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
     static unsigned rendered_frames;
@@ -412,38 +578,71 @@ static void render_game(int full_refresh) {
     unsigned source_width = 256, source_height = 240;
     size_t source_pitch = 0;
     unsigned int min_gray = 255, max_gray = 0, dark_pixels = 0;
-    int x, y;
+    int x, y, collect_stats, have_maps;
+    uint64_t conversion_start_ns;
+
     if (active_system == SYSTEM_NES) { if (!nes) return; }
     else if (active_system == SYSTEM_SNES) {
         snes_frame = snes_core_get_frame(&source_width, &source_height, &source_pitch);
         if (!snes_frame) return;
     } else return;
+
     update_game_viewport((int)source_width, (int)source_height);
+    have_maps = update_scaling_maps(source_width, source_height);
+    collect_stats = rendered_frames < 3;
+    conversion_start_ns = monotonic_ns();
+
     for (y = 0; y < game_h; y++) {
-        unsigned sy = (unsigned)((uint64_t)y * source_height / (unsigned)game_h);
+        unsigned sy = have_maps ? scale_y_map[y] :
+            (unsigned)((uint64_t)(unsigned)y * source_height / (unsigned)game_h);
+        const uint32_t *snes_row = (active_system == SYSTEM_SNES) ?
+            snes_frame + (size_t)sy * (source_pitch / sizeof(uint32_t)) : NULL;
         for (x = 0; x < game_w; x++) {
-            unsigned sx = (unsigned)((uint64_t)x * source_width / (unsigned)game_w);
+            unsigned sx = have_maps ? scale_x_map[x] :
+                (unsigned)((uint64_t)(unsigned)x * source_width / (unsigned)game_w);
             uint32_t p;
-            if (active_system == SYSTEM_NES)
-                p = xnes_get_pixel(nes, (int)((uint64_t)x * 256u / (unsigned)game_w),
-                                   (int)((uint64_t)y * 240u / (unsigned)game_h));
-            else p = snes_frame[(size_t)sy * (source_pitch / sizeof(uint32_t)) + sx];
-            unsigned int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-            unsigned int gray = (r*30 + g*59 + b*11) / 100;
+            unsigned int r, g, b, gray;
             unsigned int threshold = (unsigned int)bayer[y & 3][x & 3] * 16u + 8u;
-            if (gray < min_gray) min_gray = gray;
-            if (gray > max_gray) max_gray = gray;
-            if (gray < 240) dark_pixels++;
-            game_buf[(size_t)y * game_w + x] = (gray > threshold) ? 255 : 0;
+
+            if (active_system == SYSTEM_NES)
+                p = xnes_get_pixel(nes, (int)sx, (int)sy);
+            else
+                p = snes_row[sx];
+
+            r = (p >> 16) & 255u;
+            g = (p >> 8) & 255u;
+            b = p & 255u;
+            if (active_system == SYSTEM_SNES) {
+                /* 77/151/28 approximates the previous 30/59/11 weights on a
+                 * 256 scale and avoids a per-pixel integer division. */
+                gray = (r * 77u + g * 151u + b * 28u) >> 8;
+            } else {
+                /* Keep the established NES luminance conversion unchanged. */
+                gray = (r * 30u + g * 59u + b * 11u) / 100u;
+            }
+
+            if (collect_stats) {
+                if (gray < min_gray) min_gray = gray;
+                if (gray > max_gray) max_gray = gray;
+                if (gray < 240u) dark_pixels++;
+            }
+            game_buf[(size_t)y * (size_t)game_w + (size_t)x] =
+                (gray > threshold) ? 255 : 0;
         }
     }
-    if (rendered_frames < 3) {
+
+    if (active_system == SYSTEM_SNES && !full_refresh) {
+        perf_render_ns += monotonic_ns() - conversion_start_ns;
+        perf_render_frames++;
+    }
+    if (collect_stats) {
         fprintf(stderr, "KindleHF: rendered frame %u source=%ux%u viewport=%dx%d grayscale=%u..%u nonwhite=%u/%u\n",
                 rendered_frames + 1, source_width, source_height, game_w, game_h,
                 min_gray, max_gray, dark_pixels, (unsigned)(game_w * game_h));
         fflush(stderr);
     }
     rendered_frames++;
+
     if (full_refresh) {
         int row;
         for (row = 0; row < game_h; row++)
@@ -451,6 +650,7 @@ static void render_game(int full_refresh) {
                    game_buf + (size_t)row * game_w, (size_t)game_w);
         show_raw(screen_buf, screen_w, screen_h, 0, 0, WFM_GC16);
     } else show_raw(game_buf, game_w, game_h, game_x, game_y, WFM_A2);
+
     if (paused && !menu_open) {
         uint8_t overlay[250 * 84];
         memset(overlay, 255, sizeof(overlay));
@@ -521,6 +721,36 @@ static int bit_is_set(const unsigned long *bits, int bit) {
 }
 
 static int open_touch_device(void) {
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    const char *path = getenv("KINDLEHF_TOUCH_FIFO");
+    int fd;
+    if (!path || !*path) {
+        fprintf(stderr, "VKindle: KINDLEHF_TOUCH_FIFO is not configured\n");
+        fflush(stderr);
+        return -1;
+    }
+    fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "VKindle: cannot open touch FIFO %s: %s\n", path, strerror(errno));
+        fflush(stderr);
+        return -1;
+    }
+    memset(&touch, 0, sizeof(touch));
+    touch.fd = fd;
+    touch.x_code = ABS_X;
+    touch.y_code = ABS_Y;
+    touch.x_min = 0;
+    touch.x_max = screen_w - 1;
+    touch.y_min = 0;
+    touch.y_max = screen_h - 1;
+    touch.tracking_code = -1;
+    touch.slot_code = -1;
+    touch.slot_count = 1;
+    fprintf(stderr, "VKindle: virtual touchscreen ready (%dx%d) FIFO=%s\n",
+            screen_w, screen_h, path);
+    fflush(stderr);
+    return 0;
+#else
     int i;
     for (i = 0; i < INPUT_SCAN_LIMIT; i++) {
         char path[64];
@@ -585,8 +815,8 @@ static int open_touch_device(void) {
     fprintf(stderr, "NES: no compatible evdev touchscreen found\n");
     fflush(stderr);
     return -1;
+#endif
 }
-
 static int scale_axis(int v, int minv, int maxv, int outmax) {
     if (maxv <= minv) return 0;
     if (v < minv) v = minv;
@@ -601,13 +831,13 @@ static void unload_game_core(void) {
     active_system = SYSTEM_NONE;
 }
 static void exit_game(void) {
-    release_controller();
-    unload_game_core();
-    in_game = 0;
-    paused = 0;
-    menu_open = 0;
+    release_controller(); unload_game_core();
+    in_game = 0; paused = 0; menu_open = 0; display_settings_open = 0;
+    next_game_update_ns = next_display_update_ns = 0;
     if (touch.fd >= 0) { close(touch.fd); touch.fd = -1; }
     touch.was_active = 0;
+    if (game_window) gtk_widget_hide(game_window);
+    if (main_window) gtk_widget_show_all(main_window);
     fprintf(stderr, "KindleHF: game stopped; returning to launcher window\n");
     fflush(stderr);
     if (gtk_main_level() > 0) gtk_main_quit();
@@ -615,53 +845,70 @@ static void exit_game(void) {
 
 static void process_touch_point(int x, int y) {
     if (!in_game) return;
+    if (display_settings_open) {
+        int pw = screen_w * 86 / 100, ph = screen_h * 64 / 100;
+        int px = (screen_w - pw) / 2, py = (screen_h - ph) / 2;
+        int margin = pw * 8 / 100, button_w = pw * 38 / 100;
+        int mode_y = py + ph * 29 / 100, mode_h = ph * 12 / 100;
+        int fps_y = py + ph * 55 / 100, fps_h = ph * 12 / 100;
+        int action_y = py + ph * 78 / 100, action_h = ph * 12 / 100;
+        int left_x = px + margin, right_x = px + pw - margin - button_w;
 
+        if (y >= mode_y && y < mode_y + mode_h) {
+            if (x >= left_x && x < left_x + button_w)
+                display_settings_draft_fbink_mode = 1;
+            else if (x >= right_x && x < right_x + button_w)
+                display_settings_draft_fbink_mode = 0;
+            display_settings_save_error = 0;
+            draw_display_settings_panel();
+        } else if (y >= fps_y && y < fps_y + fps_h) {
+            if (x >= left_x && x < left_x + button_w) {
+                display_settings_draft_fps -= 5;
+                if (display_settings_draft_fps < DISPLAY_FPS_MIN)
+                    display_settings_draft_fps = DISPLAY_FPS_MIN;
+            } else if (x >= right_x && x < right_x + button_w) {
+                display_settings_draft_fps += 5;
+                if (display_settings_draft_fps > DISPLAY_FPS_MAX)
+                    display_settings_draft_fps = DISPLAY_FPS_MAX;
+            }
+            display_settings_save_error = 0;
+            draw_display_settings_panel();
+        } else if (y >= action_y && y < action_y + action_h) {
+            if (x >= left_x && x < left_x + button_w)
+                close_display_settings_panel(0);
+            else if (x >= right_x && x < right_x + button_w)
+                close_display_settings_panel(1);
+            touch_reset_requested = 1;
+        }
+        return;
+    }
     if (menu_open) {
-        int panel_h = screen_h * 48 / 100;
-        int button_h = panel_h / 6;
-        int rel_y = y - screen_h * 26 / 100;
-        int resume_y = panel_h / 4;
-        int library_y = panel_h / 2 - 8;
-        int quit_y = (panel_h * 3) / 4 - 8;
+        int panel_h = screen_h * 60 / 100, panel_y = (screen_h - panel_h) / 2;
+        int button_h = panel_h / 7, rel_y = y - panel_y;
+        int resume_y = panel_h / 5, settings_y = (panel_h * 2) / 5;
+        int library_y = (panel_h * 3) / 5, quit_y = (panel_h * 4) / 5;
         if (x < screen_w * 10 / 100 || x > screen_w * 90 / 100) return;
         if (rel_y >= resume_y && rel_y < resume_y + button_h) {
-            menu_open = 0;
-            paused = 0;
-            draw_game_ui();
-            render_game(1);
-            fprintf(stderr, "NES: in-game menu action=resume\\n");
+            menu_open = 0; paused = 0; draw_game_ui(); render_game(1);
+        } else if (rel_y >= settings_y && rel_y < settings_y + button_h) {
+            open_display_settings_panel();
+            touch_reset_requested = 1;
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
-            fprintf(stderr, "NES: in-game menu action=back-to-library\\n");
             exit_game();
         } else if (rel_y >= quit_y && rel_y < quit_y + button_h) {
-            fprintf(stderr, "NES: in-game menu action=quit-emulator\\n");
-            quitting = 1;
-            exit_game();
+            quitting = 1; exit_game();
         }
         fflush(stderr);
         return;
     }
-
     if (y < screen_h * 8 / 100) {
-        if (x < screen_w * 30 / 100) {
-            fprintf(stderr, "NES: touchscreen action=back-to-library x=%d y=%d\n", x, y);
-            fflush(stderr);
-            exit_game();
-        } else if (x >= screen_w * 35 / 100 && x <= screen_w * 65 / 100) {
-            fprintf(stderr, "NES: touchscreen action=open-options x=%d y=%d\n", x, y);
-            menu_open = 1;
-            paused = 1;
-            release_controller();
-            draw_game_menu();
+        if (x < screen_w * 30 / 100) exit_game();
+        else if (x >= screen_w * 35 / 100 && x <= screen_w * 65 / 100) {
+            menu_open = 1; paused = 1; release_controller(); draw_game_menu();
+            fprintf(stderr, "KindleHF: game menu opened\n");
             fflush(stderr);
         } else if (x > screen_w * 70 / 100) {
-            paused = !paused;
-            release_controller();
-            fprintf(stderr, "NES: touchscreen action=%s x=%d y=%d\n",
-                    paused ? "pause" : "resume", x, y);
-            fflush(stderr);
-            draw_game_ui();
-            render_game(1);
+            paused = !paused; release_controller(); draw_game_ui(); render_game(1);
         }
     }
 }
@@ -739,11 +986,20 @@ static void poll_touch(void) {
                     touch_debug_downs++;
                 }
                 process_touch_point(first_x, first_y);
+                if (touch_reset_requested) break;
             }
             if (in_game) set_controller_mask(combined_mask);
             else if (!any_active && touch.was_active) set_controller_mask(0);
             touch.was_active = any_active;
         }
+    }
+    if (touch_reset_requested) {
+        int i;
+        while (read(touch.fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) { }
+        for (i = 0; i < MAX_TOUCH_POINTS; i++) touch.points[i].active = 0;
+        touch.was_active = 0;
+        release_controller();
+        touch_reset_requested = 0;
     }
 }
 
@@ -753,92 +1009,104 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static uint64_t process_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+
+
+static void report_snes_performance(void) {
+    uint64_t now, elapsed, cpu_elapsed;
+    double emu_fps, display_fps, cpu_percent;
+    if (perf_core_frames < 120 || !perf_window_start_ns) return;
+    now = monotonic_ns(); elapsed = now - perf_window_start_ns;
+    if (!elapsed) return;
+    emu_fps = (double)perf_core_frames * 1e9 / (double)elapsed;
+    display_fps = (double)perf_render_frames * 1e9 / (double)elapsed;
+    cpu_elapsed = perf_cpu_start_ns ? process_cpu_ns() - perf_cpu_start_ns : 0;
+    cpu_percent = (double)cpu_elapsed * 100.0 / (double)elapsed;
+    fprintf(stderr, "SNES PERF: emu=%.2f fps display=%.2f fps target=%d mode=%s process-cpu=%.1f%% core=%.3f ms/frame video-copy=%.3f ms/frame scale+dither=%.3f ms/display fb-copy=%.3f ms/display present=%.3f ms/display\n",
+            emu_fps, display_fps, max_fps, fbink_mode ? "FBInk" : "GTK2", cpu_percent,
+            (double)perf_core_ns / perf_core_frames / 1e6,
+            (double)perf_video_callback_ns / perf_core_frames / 1e6,
+            perf_render_frames ? (double)perf_render_ns / perf_render_frames / 1e6 : 0.0,
+            perf_render_frames ? (double)perf_blit_ns / perf_render_frames / 1e6 : 0.0,
+            perf_render_frames ? (double)perf_refresh_ns / perf_render_frames / 1e6 : 0.0);
+    fflush(stderr);
+    perf_core_ns = perf_video_callback_ns = perf_render_ns = 0;
+    perf_blit_ns = perf_refresh_ns = 0;
+    perf_core_frames = perf_render_frames = 0;
+    perf_window_start_ns = now; perf_cpu_start_ns = process_cpu_ns();
+}
+
 /*
  * Keep GTK's main loop alive while the NES core runs. The old implementation
  * ran a blocking while-loop plus nanosleep after the picker returned; that
  * starved GTK/X11 and made the device appear frozen after selecting a ROM.
- * Run a bounded e-ink batch from a GLib timer instead.
+ * Run one core frame per timer callback; display pacing is independently capped by the user's FPS setting.
  */
 static gboolean game_tick(gpointer user_data) {
-    int i;
-    uint64_t batch_start, batch_ns = 0, now;
+    uint64_t frame_start, frame_ns = 0, now;
     (void)user_data;
     if (quitting || !in_game) return FALSE;
     poll_touch();
-    if (quitting || !in_game) {
-        if (gtk_main_level() > 0) gtk_main_quit();
-        return FALSE;
-    }
+    if (quitting || !in_game) { if (gtk_main_level() > 0) gtk_main_quit(); return FALSE; }
     if (paused) return TRUE;
     now = monotonic_ns();
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
-    batch_start = now;
-    for (i = 0; i < DISPLAY_BATCH_FRAMES && in_game && !paused && !quitting; i++) {
-        uint64_t frame_ns;
-        if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
-        else if (active_system == SYSTEM_SNES) {
-            if (!snes_core_run_frame()) {
-                fprintf(stderr, "KindleHF: SNES frame execution failed\n");
-                fflush(stderr);
-                exit_game();
-                return FALSE;
-            }
-            frame_ns = snes_core_frame_time_ns();
-        } else return FALSE;
-        if (frame_ns == 0 || frame_ns > 50000000ULL) {
-            fprintf(stderr, "KindleHF: suspicious frame duration=%llu ns\n", (unsigned long long)frame_ns);
-            fflush(stderr);
-            if (frame_ns == 0) frame_ns = 16666667ULL;
-            if (frame_ns > 50000000ULL) frame_ns = 50000000ULL;
-        }
-        batch_ns += frame_ns;
-        poll_touch();
+    frame_start = now;
+    if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
+    else if (active_system == SYSTEM_SNES) {
+        uint64_t core_ns = 0, video_ns = 0;
+        if (!snes_core_run_frame()) { exit_game(); return FALSE; }
+        snes_core_get_last_timing(&core_ns, &video_ns);
+        if (!perf_window_start_ns) { perf_window_start_ns = frame_start; perf_cpu_start_ns = process_cpu_ns(); }
+        perf_core_ns += core_ns; perf_video_callback_ns += video_ns; perf_core_frames++;
+        frame_ns = snes_core_frame_time_ns();
+    } else return FALSE;
+    if (frame_ns == 0 || frame_ns > 50000000ULL) {
+        if (frame_ns == 0) frame_ns = 16666667ULL;
+        if (frame_ns > 50000000ULL) frame_ns = 50000000ULL;
     }
-    if (in_game && !paused && !quitting) render_game(0);
     now = monotonic_ns();
-    if (batch_ns == 0) batch_ns = 116666667ULL;
-    next_game_update_ns = batch_start + batch_ns;
+    if (!next_display_update_ns || now >= next_display_update_ns) {
+        render_game(0);
+        next_display_update_ns = now + (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
+        now = monotonic_ns();
+    }
+    report_snes_performance();
+    next_game_update_ns = frame_start + frame_ns;
     if (next_game_update_ns < now) next_game_update_ns = now;
     return in_game && !quitting;
 }
 
 /*
- * Enter the GTK/GLib main loop before the first framebuffer draw. The Kindle
- * did not reliably display the startup composition when it was submitted
- * immediately after the ROM picker returned; a later PAUSE full refresh did.
+ * Enter the GTK/GLib main loop before presenting the first frame. GTK2 mode
+ * displays through a fullscreen drawing area; FBInk mode uses direct refreshes.
  */
 static gboolean begin_game_display(gpointer user_data) {
-    int i;
-    uint64_t initial_batch_ns = 0;
+    uint64_t initial_frame_ns = 0;
     (void)user_data;
-    if (!in_game || quitting) {
-        if (gtk_main_level() > 0) gtk_main_quit();
-        return FALSE;
+    if (!in_game || quitting) { if (gtk_main_level() > 0) gtk_main_quit(); return FALSE; }
+    if (active_system == SYSTEM_NES && nes) initial_frame_ns = xnes_step_frame(nes);
+    else if (active_system == SYSTEM_SNES) {
+        if (!snes_core_run_frame()) { exit_game(); return FALSE; }
+        initial_frame_ns = snes_core_frame_time_ns();
     }
-    for (i = 0; i < DISPLAY_BATCH_FRAMES; i++) {
-        uint64_t frame_ns = 0;
-        if (active_system == SYSTEM_NES && nes) frame_ns = xnes_step_frame(nes);
-        else if (active_system == SYSTEM_SNES && snes_core_run_frame()) frame_ns = snes_core_frame_time_ns();
-        else break;
-        if (frame_ns > 0) initial_batch_ns += frame_ns;
-    }
-    if (initial_batch_ns == 0) initial_batch_ns = 116666667ULL;
+    if (initial_frame_ns == 0 || initial_frame_ns > 50000000ULL) initial_frame_ns = 16666667ULL;
     draw_game_ui();
-    {
-        int x, y;
-        unsigned long dark = 0;
-        for (y = screen_h * 70 / 100; y < screen_h; y++)
-            for (x = 0; x < screen_w; x++)
-                if (screen_buf[(size_t)y * screen_w + x] < 128) dark++;
-        fprintf(stderr, "KindleHF: initial controller buffer verified dark_pixels=%lu region_y=%d..%d\n",
-                dark, screen_h * 70 / 100, screen_h - 1);
-    }
-    fprintf(stderr, "KindleHF: initial UI composed inside GTK main loop\n");
+    fprintf(stderr, "KindleHF: initial UI composed; mode=%s max_fps=%d\n", fbink_mode ? "FBInk" : "GTK2", max_fps);
     fflush(stderr);
     render_game(1);
-    next_game_update_ns = monotonic_ns() + initial_batch_ns;
-    fprintf(stderr, "KindleHF: initial full-screen game/controller refresh submitted; starting emulation timer\n");
-    fflush(stderr);
+    if (!fbink_mode && game_window) {
+        gtk_widget_show_all(game_window);
+        gtk_window_fullscreen(GTK_WINDOW(game_window));
+        gtk_widget_queue_draw(game_drawing_area);
+    }
+    next_game_update_ns = monotonic_ns() + initial_frame_ns;
+    next_display_update_ns = monotonic_ns() + (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
     g_timeout_add(2, game_tick, NULL);
     return FALSE;
 }
@@ -872,15 +1140,182 @@ static void on_fullscreen_toggled(GtkToggleButton *button, gpointer user_data) {
     else gtk_window_unfullscreen(window);
 }
 
-static void on_options_clicked(GtkButton *button, gpointer user_data) {
-    GtkWidget *dialog;
+
+static const char *display_settings_path(void) {
+    const char *override = getenv("KINDLEHF_SETTINGS_PATH");
+    return (override && *override) ? override : SETTINGS_PATH;
+}
+
+static void release_framebuffer_memory(void) {
+    if (!fb_mem) return;
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    free(fb_mem);
+#else
+    munmap(fb_mem, fb_mem_len);
+#endif
+    fb_mem = NULL;
+}
+
+static void load_display_settings(void) {
+    GKeyFile *key_file = g_key_file_new();
+    GError *error = NULL;
+    int settings_version = 0;
+    if (g_key_file_load_from_file(key_file, display_settings_path(), G_KEY_FILE_KEEP_COMMENTS, &error)) {
+        settings_version = g_key_file_get_integer(key_file, "General", "settings_version", &error);
+        if (error) { g_clear_error(&error); settings_version = 0; }
+        if (settings_version >= 2) {
+            fbink_mode = g_key_file_get_boolean(key_file, "General", "fbink_mode", &error) ? 1 : 0;
+            if (error) { g_clear_error(&error); fbink_mode = 1; }
+            max_fps = g_key_file_get_integer(key_file, "General", "max_fps", &error);
+            if (error) { g_clear_error(&error); max_fps = 30; }
+        } else {
+            fbink_mode = 1;
+            max_fps = 30;
+            fprintf(stderr, "KindleHF: migrating old display settings to safe FBInk default\n");
+        }
+    } else if (error) {
+        g_clear_error(&error);
+    }
+    if (max_fps < DISPLAY_FPS_MIN || max_fps > DISPLAY_FPS_MAX) max_fps = 30;
+    g_key_file_free(key_file);
+    fprintf(stderr, "KindleHF: display settings mode=%s max_fps=%d\n",
+            fbink_mode ? "FBInk" : "GTK2", max_fps);
+    fflush(stderr);
+}
+
+static int save_display_settings(void) {
+    FILE *file;
+    int failed = 0;
+    file = fopen(display_settings_path(), "w");
+    if (!file) {
+        fprintf(stderr, "KindleHF: cannot save display settings to %s: %s\n",
+                display_settings_path(), strerror(errno));
+        fflush(stderr);
+        return -1;
+    }
+    if (fprintf(file, "[General]\nsettings_version=2\nfbink_mode=%s\nmax_fps=%d\n",
+                fbink_mode ? "true" : "false", max_fps) < 0)
+        failed = 1;
+    if (fflush(file) != 0) failed = 1;
+    if (fsync(fileno(file)) != 0) failed = 1;
+    if (fclose(file) != 0) failed = 1;
+    if (failed) {
+        fprintf(stderr, "KindleHF: display settings write failed for %s: %s\n",
+                SETTINGS_PATH, strerror(errno));
+        fflush(stderr);
+        return -1;
+    }
+    fprintf(stderr, "KindleHF: saved display settings mode=%s max_fps=%d to %s\n",
+            fbink_mode ? "FBInk" : "GTK2", max_fps, display_settings_path());
+    fflush(stderr);
+    return 0;
+}
+
+static void on_fps_scale_changed(GtkRange *range, gpointer user_data) {
+    char value[32];
+    snprintf(value, sizeof(value), "%d FPS", (int)(gtk_range_get_value(range) + 0.5));
+    gtk_label_set_text(GTK_LABEL(user_data), value);
+}
+static GtkWidget *main_home_view, *main_settings_view;
+static GtkWidget *main_settings_fbink_check, *main_settings_fps_scale;
+static GtkWidget *main_settings_fps_value, *main_settings_status;
+
+static gboolean refresh_main_launcher(gpointer user_data) {
+    FBInkConfig cfg = fb_cfg;
+    (void)user_data;
+    if (!in_game && fbfd >= 0 && main_window && GTK_WIDGET_VISIBLE(main_window)) {
+        cfg.wfm_mode = WFM_GC16;
+        cfg.is_flashing = false;
+        /* Queue the e-ink refresh but do not block GTK's event loop waiting
+           for a full-panel GC16 waveform to finish. */
+        (void)fbink_refresh(fbfd, 0U, 0U, (uint32_t)screen_w,
+                            (uint32_t)screen_h, &cfg);
+    }
+    return FALSE;
+}
+
+static void show_main_home_view(void) {
+    if (!main_home_view || !main_settings_view) return;
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
+    gtk_widget_hide(main_settings_view);
+    gtk_widget_show_all(main_home_view);
+    if (main_window) gtk_widget_queue_draw(main_window);
+    g_timeout_add(150, refresh_main_launcher, NULL);
+}
+
+static void on_main_settings_cancel(GtkButton *button, gpointer user_data) {
     (void)button;
-    dialog = gtk_message_dialog_new(GTK_WINDOW(user_data), GTK_DIALOG_DESTROY_WITH_PARENT,
-                                    GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
-                                    "Audio is disabled. Touch controls are shown on the game screen. Use MENU for Resume, Back to Library, or Quit Emulator.");
-    gtk_window_set_title(GTK_WINDOW(dialog), "KindleHF Options");
-    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
-    gtk_widget_show(dialog);
+    (void)user_data;
+    /* Draft values are separate from live settings; Cancel never writes them. */
+    show_main_home_view();
+    fprintf(stderr, "KindleHF: launcher display settings cancelled\n");
+    fflush(stderr);
+}
+
+static void on_main_settings_apply(GtkButton *button, gpointer user_data) {
+    int old_fbink_mode = fbink_mode, old_max_fps = max_fps;
+    (void)button;
+    (void)user_data;
+
+    if (!main_settings_fbink_check || !main_settings_fps_scale) return;
+    fbink_mode = gtk_toggle_button_get_active(
+        GTK_TOGGLE_BUTTON(main_settings_fbink_check)) ? 1 : 0;
+    max_fps = (int)(gtk_range_get_value(
+        GTK_RANGE(main_settings_fps_scale)) + 0.5);
+    if (max_fps < DISPLAY_FPS_MIN) max_fps = DISPLAY_FPS_MIN;
+    if (max_fps > DISPLAY_FPS_MAX) max_fps = DISPLAY_FPS_MAX;
+
+    if (save_display_settings() != 0) {
+        fbink_mode = old_fbink_mode;
+        max_fps = old_max_fps;
+        gtk_label_set_text(GTK_LABEL(main_settings_status),
+            "SAVE FAILED: check /mnt/us/nes is writable");
+        fprintf(stderr, "KindleHF: launcher settings Apply failed; previous values restored\n");
+        fflush(stderr);
+        return;
+    }
+
+    gtk_label_set_text(GTK_LABEL(main_settings_status), "Saved successfully");
+    fprintf(stderr, "KindleHF: launcher settings applied mode=%s max_fps=%d\n",
+            fbink_mode ? "FBInk" : "GTK2", max_fps);
+    fflush(stderr);
+    g_timeout_add(150, refresh_main_launcher, NULL);
+}
+
+static void on_options_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    (void)user_data;
+    if (!main_home_view || !main_settings_view) return;
+
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(main_settings_fbink_check),
+                                 fbink_mode != 0);
+    gtk_range_set_value(GTK_RANGE(main_settings_fps_scale), max_fps);
+    gtk_label_set_text(GTK_LABEL(main_settings_status), "");
+    gtk_widget_hide(main_home_view);
+    gtk_widget_set_no_show_all(main_settings_view, FALSE);
+    gtk_widget_show_all(main_settings_view);
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
+    gtk_widget_grab_focus(main_settings_fbink_check);
+    if (main_window) gtk_widget_queue_draw(main_window);
+    g_timeout_add(150, refresh_main_launcher, NULL);
+    fprintf(stderr, "KindleHF: launcher display settings page opened\n");
+    fflush(stderr);
+}
+
+static GtkWidget *create_game_window(void) {
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
+    gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
+    gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+    gtk_window_set_default_size(GTK_WINDOW(window), screen_w, screen_h);
+    gtk_widget_set_size_request(area, screen_w, screen_h);
+    gtk_widget_set_app_paintable(area, TRUE);
+    gtk_container_add(GTK_CONTAINER(window), area);
+    g_signal_connect(area, "expose-event", G_CALLBACK(on_game_expose), NULL);
+    g_signal_connect(window, "delete-event", G_CALLBACK(on_game_window_delete), NULL);
+    game_drawing_area = area;
+    return window;
 }
 
 static GtkWidget *create_main_window(void) {
@@ -891,28 +1326,84 @@ static GtkWidget *create_main_window(void) {
     GtkWidget *options_button = gtk_button_new_with_label("Options");
     GtkWidget *fullscreen_button = gtk_toggle_button_new_with_label("Fullscreen");
     GtkWidget *quit_button = gtk_button_new_with_label("Quit");
-    GtkWidget *spacer = gtk_label_new("");
-    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\\n\\nTap Open Game to choose a .nes or SNES ROM.");
-    gtk_window_set_title(GTK_WINDOW(window), "L:A_N:application_ID:kindlehf_PC:N");
+    GtkWidget *welcome = gtk_label_new("KindleHF Emulator\n\nTap Open Game to choose a .nes or SNES ROM. Use Options to adjust display mode and FPS.");
+    GtkWidget *settings_title, *settings_description, *settings_buttons;
+    GtkWidget *apply_button, *cancel_button, *fps_title;
+
+    gtk_window_set_title(GTK_WINDOW(window), "KindleHF - Launcher");
     gtk_window_set_default_size(GTK_WINDOW(window), 600, 760);
     gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
-    gtk_container_set_border_width(GTK_CONTAINER(vbox), 10);
+    gtk_container_set_border_width(GTK_CONTAINER(vbox), 12);
     gtk_button_box_set_layout(GTK_BUTTON_BOX(toolbar), GTK_BUTTONBOX_CENTER);
     gtk_box_set_spacing(GTK_BOX(toolbar), 6);
+
+    main_home_view = gtk_vbox_new(FALSE, 8);
     gtk_box_pack_start(GTK_BOX(toolbar), open_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), options_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), fullscreen_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), quit_button, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(vbox), toolbar, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(vbox), spacer, FALSE, FALSE, 8);
+    gtk_box_pack_start(GTK_BOX(main_home_view), toolbar, FALSE, FALSE, 0);
     gtk_label_set_justify(GTK_LABEL(welcome), GTK_JUSTIFY_CENTER);
     gtk_misc_set_alignment(GTK_MISC(welcome), 0.5f, 0.5f);
-    gtk_box_pack_start(GTK_BOX(vbox), welcome, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(main_home_view), welcome, TRUE, TRUE, 0);
+
+    /* Settings are an in-place page, not a separate modal window. This avoids
+       Kindle's missing GTK stock-icon theme and modal-window refresh/focus bugs. */
+    main_settings_view = gtk_vbox_new(FALSE, 12);
+    settings_title = gtk_label_new("DISPLAY SETTINGS");
+    settings_description = gtk_label_new(
+        "Choose the display renderer and maximum refresh rate.\n"
+        "FBInk is faster but may show more ghosting. GTK2 uses normal Kindle window updates.");
+    gtk_label_set_line_wrap(GTK_LABEL(settings_description), TRUE);
+    gtk_label_set_justify(GTK_LABEL(settings_description), GTK_JUSTIFY_CENTER);
+    gtk_box_pack_start(GTK_BOX(main_settings_view), settings_title, FALSE, FALSE, 16);
+    gtk_box_pack_start(GTK_BOX(main_settings_view), settings_description, FALSE, FALSE, 12);
+
+    main_settings_fbink_check = gtk_check_button_new_with_label(
+        "Use FBInk direct framebuffer mode (faster, more ghosting)");
+    gtk_box_pack_start(GTK_BOX(main_settings_view), main_settings_fbink_check,
+                       FALSE, FALSE, 10);
+
+    fps_title = gtk_label_new("Maximum display FPS");
+    gtk_box_pack_start(GTK_BOX(main_settings_view), fps_title, FALSE, FALSE, 4);
+    main_settings_fps_scale = gtk_hscale_new_with_range(
+        DISPLAY_FPS_MIN, DISPLAY_FPS_MAX, 1);
+    gtk_scale_set_digits(GTK_SCALE(main_settings_fps_scale), 0);
+    gtk_scale_set_draw_value(GTK_SCALE(main_settings_fps_scale), FALSE);
+    gtk_range_set_value(GTK_RANGE(main_settings_fps_scale), max_fps);
+    gtk_box_pack_start(GTK_BOX(main_settings_view), main_settings_fps_scale,
+                       FALSE, FALSE, 4);
+    main_settings_fps_value = gtk_label_new("");
+    on_fps_scale_changed(GTK_RANGE(main_settings_fps_scale), main_settings_fps_value);
+    g_signal_connect(main_settings_fps_scale, "value-changed",
+                     G_CALLBACK(on_fps_scale_changed), main_settings_fps_value);
+    gtk_box_pack_start(GTK_BOX(main_settings_view), main_settings_fps_value,
+                       FALSE, FALSE, 4);
+
+    main_settings_status = gtk_label_new("");
+    gtk_box_pack_start(GTK_BOX(main_settings_view), main_settings_status,
+                       FALSE, FALSE, 4);
+    settings_buttons = gtk_hbutton_box_new();
+    gtk_button_box_set_layout(GTK_BUTTON_BOX(settings_buttons), GTK_BUTTONBOX_CENTER);
+    gtk_box_set_spacing(GTK_BOX(settings_buttons), 12);
+    cancel_button = gtk_button_new_with_label("Cancel");
+    apply_button = gtk_button_new_with_label("Apply");
+    gtk_box_pack_start(GTK_BOX(settings_buttons), cancel_button, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(settings_buttons), apply_button, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(main_settings_view), settings_buttons, FALSE, FALSE, 14);
+
+    gtk_box_pack_start(GTK_BOX(vbox), main_home_view, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(vbox), main_settings_view, TRUE, TRUE, 0);
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
+    gtk_widget_hide(main_settings_view);
     gtk_container_add(GTK_CONTAINER(window), vbox);
+
     g_signal_connect(open_button, "clicked", G_CALLBACK(on_open_game_clicked), NULL);
-    g_signal_connect(options_button, "clicked", G_CALLBACK(on_options_clicked), window);
+    g_signal_connect(options_button, "clicked", G_CALLBACK(on_options_clicked), NULL);
     g_signal_connect(fullscreen_button, "toggled", G_CALLBACK(on_fullscreen_toggled), window);
     g_signal_connect(quit_button, "clicked", G_CALLBACK(on_quit_clicked), NULL);
+    g_signal_connect(cancel_button, "clicked", G_CALLBACK(on_main_settings_cancel), NULL);
+    g_signal_connect(apply_button, "clicked", G_CALLBACK(on_main_settings_apply), NULL);
     g_signal_connect(window, "delete-event", G_CALLBACK(on_main_window_delete), NULL);
     return window;
 }
@@ -927,7 +1418,8 @@ static gboolean poll_quit_signal(gpointer user_data) {
 }
 
 int main(int argc, char **argv) {
-    const char *start_dir = (argc > 1) ? argv[1] : BROWSE_ROOT_DEFAULT;
+    const char *browse_root = getenv("KINDLEHF_BROWSE_ROOT");
+    const char *start_dir;
     char resolved_start[MAX_PATH_LEN];
 
     fprintf(stderr, "NES: starting native GTK2 frontend\n");
@@ -936,15 +1428,21 @@ int main(int argc, char **argv) {
         fprintf(stderr, "GTK2 initialization failed; check DISPLAY and Kindle X11 environment\n");
         return 4;
     }
-    if (!realpath(BROWSE_ROOT_DEFAULT, root_dir) ||
+    gdk_rgb_init();
+    if (!browse_root || !*browse_root) browse_root = BROWSE_ROOT_DEFAULT;
+    start_dir = (argc > 1) ? argv[1] : browse_root;
+    if (!realpath(browse_root, root_dir) ||
         !realpath(start_dir, resolved_start) ||
         !path_within_root(resolved_start, root_dir)) {
-        fprintf(stderr, "Cannot initialize ROM picker under %s\n", BROWSE_ROOT_DEFAULT);
+        fprintf(stderr, "Cannot initialize ROM picker under %s\n", browse_root);
         return 2;
     }
     if (snprintf(current_dir, sizeof(current_dir), "%s", resolved_start) >= (int)sizeof(current_dir)) return 2;
+#ifndef KINDLEHF_VIRTUAL_DEVICE
     mkdir("/mnt/us/nes", 0755);
     mkdir("/mnt/us/nes/saves", 0755);
+#endif
+    load_display_settings();
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
@@ -959,6 +1457,26 @@ int main(int argc, char **argv) {
     }
     memset(&fb_state, 0, sizeof(fb_state));
     fbink_get_state(&fb_cfg, &fb_state);
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    screen_w = 600;
+    screen_h = 800;
+    fb_state.view_width = (uint32_t)screen_w;
+    fb_state.view_height = (uint32_t)screen_h;
+    fb_state.screen_width = (uint32_t)screen_w;
+    fb_state.screen_height = (uint32_t)screen_h;
+    fb_state.bpp = 8;
+    fb_line_length = (uint32_t)screen_w;
+    fb_xoffset = fb_yoffset = 0;
+    fb_mem_len = (size_t)screen_w * (size_t)screen_h;
+    fb_mem = (uint8_t *)calloc(1, fb_mem_len);
+    if (!fb_mem) {
+        fprintf(stderr, "VKindle: cannot allocate virtual 8-bit framebuffer\n");
+        fbink_close(fbfd);
+        return 2;
+    }
+    fprintf(stderr, "VKindle: virtual Kindle Basic 10th Gen framebuffer 600x800 8bpp\n");
+    fflush(stderr);
+#else
     screen_w = (int)fb_state.view_width;
     screen_h = (int)fb_state.view_height;
     if (screen_w < 200 || screen_h < 300) {
@@ -1010,23 +1528,48 @@ int main(int argc, char **argv) {
         fprintf(stderr, "NES: framebuffer mapped %dx%d 8bpp stride=%u bytes=%lu offset=%u,%u inverted=%d\n",
                 screen_w, screen_h, fb_line_length, (unsigned long)fb_mem_len,
                 fb_xoffset, fb_yoffset, fb_state.inverted_grayscale);
-        fprintf(stderr, "NES: using direct framebuffer copy + FBInk refresh (image blitter not required)\n");
+        fprintf(stderr, "NES: framebuffer mapped; FBInk direct is the default renderer, GTK2 is optional\n");
         fflush(stderr);
     }
-
+#endif
     screen_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
-    if (!screen_buf) { munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
+    if (!screen_buf) { release_framebuffer_memory(); fbink_close(fbfd); return 2; }
     /* Reserve a clean top toolbar and a separate bottom controller zone.
        The old fallback moved the game to y=30, causing it to overwrite the
        lower half of BACK/MENU/PAUSE on a 600x800 Kindle screen. */
     update_game_viewport(256, 240);
     game_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
-    if (!game_buf) { free(screen_buf); munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
+    if (!game_buf) { free(screen_buf); release_framebuffer_memory(); fbink_close(fbfd); return 2; }
 
     main_window = create_main_window();
+    game_window = create_game_window();
     fprintf(stderr, "NES: main window ready; waiting for Open Game\n");
     fflush(stderr);
     g_timeout_add(100, poll_quit_signal, NULL);
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    {
+        const char *test_rom = getenv("KINDLEHF_TEST_ROM");
+        if (test_rom && *test_rom) {
+            char test_error[256];
+            fprintf(stderr, "VKindle: auto-launching test ROM %s\n", test_rom);
+            fflush(stderr);
+            if (load_rom_path(test_rom, test_error, sizeof(test_error)) != 0) {
+                fprintf(stderr, "VKindle: test ROM load failed: %s\n", test_error);
+                fflush(stderr);
+                quitting = 1;
+            } else if (open_touch_device() < 0) {
+                fprintf(stderr, "VKindle: cannot initialize virtual touch input\n");
+                fflush(stderr);
+                quitting = 1;
+            } else {
+                gtk_widget_hide(main_window);
+                touch.was_active = 0;
+                next_game_update_ns = 0;
+                g_idle_add(begin_game_display, NULL);
+                gtk_main();
+            }
+        } else
+#endif
     while (!quitting) {
         if (!in_game) {
             char *rom_path;
@@ -1068,6 +1611,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             gtk_widget_hide(main_window);
+            if (game_window) gtk_widget_hide(game_window);
             touch.was_active = 0;
             next_game_update_ns = 0;
             fprintf(stderr, "NES: game core ready; scheduling initial UI refresh after GTK main loop starts\n");
@@ -1077,12 +1621,17 @@ int main(int argc, char **argv) {
         }
     }
 
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    }
+#endif
+
     release_controller();
     unload_game_core();
     if (touch.fd >= 0) close(touch.fd);
+    if (game_window) gtk_widget_destroy(game_window);
     if (main_window) gtk_widget_destroy(main_window);
     fbink_cls(fbfd, &fb_cfg, NULL, false);
-    if (fb_mem) { munmap(fb_mem, fb_mem_len); fb_mem = NULL; }
+    release_framebuffer_memory();
     fbink_close(fbfd);
     free(game_buf);
     free(screen_buf);

@@ -23,7 +23,10 @@ enum {
 int snes_core_load(const char *core_path, const char *rom_path,
                    char *error, size_t error_size);
 void snes_core_unload(void);
+/* Battery-backed SRAM is restored at ROM load and saved on unload. */
 int snes_core_run_frame(void);
+/* Time spent in retro_run excluding video callback copying, and callback time. */
+void snes_core_get_last_timing(uint64_t *core_ns, uint64_t *video_callback_ns);
 void snes_core_set_buttons(uint16_t buttons);
 const uint32_t *snes_core_get_frame(unsigned *width, unsigned *height,
                                     size_t *pitch_bytes);

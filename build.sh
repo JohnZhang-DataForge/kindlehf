@@ -179,4 +179,32 @@ done < <(awk -F'[][]' '/Shared library:/ {print $2}' dist/snes9x-elf-dynamic.txt
 
 sha256sum dist/nes | tee dist/nes.sha256
 sha256sum dist/snes9x_libretro.so | tee dist/snes9x_libretro.so.sha256
-echo "KindleHF NES/SNES build and ELF ABI checks passed."
+
+# Build an ARMv7 virtual-device binary. It uses the exact Kindle-targeted
+# frontend and GTK2 ABI, but substitutes a deterministic 600x800 e-ink
+# framebuffer and synthetic evdev touchscreen so CI can exercise UI flows
+# under qemu-arm without pretending to emulate proprietary Kindle firmware.
+"$CC" -std=gnu11 -O2 -DNDEBUG -DPLATFORM_KINDLE -DKINDLEHF_VIRTUAL_DEVICE \
+    -march=armv7-a -mtune=cortex-a7 -mfpu=neon -mfloat-abi=hard -mthumb \
+    -fomit-frame-pointer -fno-strict-aliasing -ffunction-sections -fdata-sections \
+    -Wall -Wextra \
+    -Itests/virtual-device/include -Ivendor/FBInk -Ivendor/libxnes/src \
+    -Ivendor/snes9x/libretro -Isrc $GTK_CFLAGS \
+    src/main.c src/file_picker.c src/rom_compat.c src/snes_core.c \
+    src/framebuffer_blit.c tests/virtual-device/fbink_stub.c "${XNES_SOURCES[@]}" \
+    -Wl,--gc-sections -Wl,--no-undefined -Wl,-rpath-link,"$SYSROOT/usr/lib" \
+    $GTK_LIBS -lm -lrt -lpthread -ldl -o dist/nes-virtual
+"$STRIP" --strip-unneeded dist/nes-virtual
+file dist/nes-virtual
+"$READELF" -h dist/nes-virtual | tee dist/virtual-elf-header.txt
+"$READELF" -A dist/nes-virtual | tee dist/virtual-elf-attributes.txt
+grep -q 'Machine:.*ARM' dist/virtual-elf-header.txt
+grep -q 'Tag_CPU_arch: v7' dist/virtual-elf-attributes.txt
+
+# The mock libretro core makes the virtual Kindle game loop deterministic;
+# it emits a synthetic SNES frame and accepts a small dummy ROM.
+"$CC" -std=gnu11 -O2 -fPIC -shared -Ivendor/snes9x/libretro \
+    tests/mock_snes_core.c -o dist/mock_snes_core.so
+"$STRIP" --strip-unneeded dist/mock_snes_core.so
+sha256sum dist/nes-virtual dist/mock_snes_core.so > dist/virtual-device-SHA256SUMS
+echo "KindleHF NES/SNES build, ELF ABI checks, and virtual-device binaries built."
