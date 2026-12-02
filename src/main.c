@@ -736,7 +736,7 @@ static void report_snes_performance(void) {
  * Keep GTK's main loop alive while the NES core runs. The old implementation
  * ran a blocking while-loop plus nanosleep after the picker returned; that
  * starved GTK/X11 and made the device appear frozen after selecting a ROM.
- * Run a bounded e-ink batch from a GLib timer instead.
+ * Run one core frame per timer callback; display pacing is independently capped by the user's FPS setting.
  */
 static gboolean game_tick(gpointer user_data) {
     uint64_t frame_start, frame_ns = 0, now;
@@ -774,9 +774,8 @@ static gboolean game_tick(gpointer user_data) {
 }
 
 /*
- * Enter the GTK/GLib main loop before the first framebuffer draw. The Kindle
- * did not reliably display the startup composition when it was submitted
- * immediately after the ROM picker returned; a later PAUSE full refresh did.
+ * Enter the GTK/GLib main loop before presenting the first frame. GTK2 mode
+ * displays through a fullscreen drawing area; FBInk mode uses direct refreshes.
  */
 static gboolean begin_game_display(gpointer user_data) {
     uint64_t initial_frame_ns = 0;
@@ -1062,7 +1061,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "NES: framebuffer mapped %dx%d 8bpp stride=%u bytes=%lu offset=%u,%u inverted=%d\n",
                 screen_w, screen_h, fb_line_length, (unsigned long)fb_mem_len,
                 fb_xoffset, fb_yoffset, fb_state.inverted_grayscale);
-        fprintf(stderr, "NES: using direct framebuffer copy + FBInk refresh (image blitter not required)\n");
+        fprintf(stderr, "NES: framebuffer mapped for optional FBInk direct mode; GTK2 is the default renderer\n");
         fflush(stderr);
     }
 
