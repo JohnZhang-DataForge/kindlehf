@@ -84,6 +84,7 @@ jobs:
       - name: Run QEMU virtual Kindle UI and touchscreen tests
         timeout-minutes: 10
         run: |
+          bash -n tests/virtual-device/run.sh
           mkdir -p build/virtual-kindle
           xvfb-run -a -s "-screen 0 1024x1200x24" \
             bash tests/virtual-device/run.sh \
