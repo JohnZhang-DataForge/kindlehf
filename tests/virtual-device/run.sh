@@ -8,7 +8,7 @@ MOCK_CORE="$4"
 WORK="$5"
 
 mkdir -p "$WORK/us" "$WORK/saves"
-printf '\\0' > "$WORK/us/virtual-test.sfc"
+printf '\0' > "$WORK/us/virtual-test.sfc"
 export GDK_BACKEND=x11
 export GTK_IM_MODULE=none
 
