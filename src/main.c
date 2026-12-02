@@ -1225,7 +1225,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "NES: framebuffer mapped %dx%d 8bpp stride=%u bytes=%lu offset=%u,%u inverted=%d\n",
                 screen_w, screen_h, fb_line_length, (unsigned long)fb_mem_len,
                 fb_xoffset, fb_yoffset, fb_state.inverted_grayscale);
-        fprintf(stderr, "NES: framebuffer mapped for optional FBInk direct mode; GTK2 is the default renderer\n");
+        fprintf(stderr, "NES: framebuffer mapped; FBInk direct is the default renderer, GTK2 is optional\n");
         fflush(stderr);
     }
 
