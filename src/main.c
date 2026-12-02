@@ -1177,6 +1177,7 @@ static gboolean refresh_main_launcher(gpointer user_data) {
 
 static void show_main_home_view(void) {
     if (!main_home_view || !main_settings_view) return;
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
     gtk_widget_hide(main_settings_view);
     gtk_widget_show_all(main_home_view);
     if (main_window) gtk_widget_queue_draw(main_window);
@@ -1232,7 +1233,9 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     gtk_range_set_value(GTK_RANGE(main_settings_fps_scale), max_fps);
     gtk_label_set_text(GTK_LABEL(main_settings_status), "");
     gtk_widget_hide(main_home_view);
+    gtk_widget_set_no_show_all(main_settings_view, FALSE);
     gtk_widget_show_all(main_settings_view);
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
     if (main_window) gtk_widget_queue_draw(main_window);
     g_timeout_add(150, refresh_main_launcher, NULL);
     fprintf(stderr, "KindleHF: launcher display settings page opened\n");
@@ -1331,6 +1334,7 @@ static GtkWidget *create_main_window(void) {
 
     gtk_box_pack_start(GTK_BOX(vbox), main_home_view, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(vbox), main_settings_view, TRUE, TRUE, 0);
+    gtk_widget_set_no_show_all(main_settings_view, TRUE);
     gtk_widget_hide(main_settings_view);
     gtk_container_add(GTK_CONTAINER(window), vbox);
 
