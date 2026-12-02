@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev
+            build-essential git curl zstd file binutils zip python3 pkg-config libgtk2.0-dev xvfb xauth xdotool qemu-user libarchive-dev libssl-dev liblzma-dev libtool-bin nettle-dev
 
       - name: Host-side NES/SNES core and controller tests
         run: |
@@ -69,6 +69,19 @@ jobs:
       - name: Cross-compile and verify KindleHF executable
         run: bash ./build.sh
 
+      - name: Run QEMU virtual Kindle UI and touchscreen tests
+        timeout-minutes: 10
+        run: |
+          VIRTUAL_SYSROOT="$HOME/x-tools/arm-kindlehf-linux-gnueabihf/arm-kindlehf-linux-gnueabihf/sysroot"
+          mkdir -p build/virtual-kindle
+          xvfb-run -a -s "-screen 0 1024x1200x24" \
+            bash tests/virtual-device/run.sh \
+              "$(command -v qemu-arm)" \
+              "$VIRTUAL_SYSROOT" \
+              "$PWD/dist/nes-virtual" \
+              "$PWD/dist/mock_snes_core.so" \
+              "$PWD/build/virtual-kindle"
+
       - name: Assemble installation and source archives
         run: |
           printf 'libxnes=45cab8022732542d0a8c6eddd4fb26c393744afe\\nSnes9x=1bcc369e89f08243e0a462882fb1f3e42e51de3a\\nFBInk=bab62e96716ef978dab52048eb4d1c79a8eecfa7\\nKindleSDK=b4a6c99d718a7cf74935f36105c62491b4336a61\\n' > vendor/UPSTREAM_VERSIONS.txt
@@ -113,6 +126,15 @@ jobs:
             dist/elf-attributes.txt
             dist/elf-program-headers.txt
             dist/elf-dynamic.txt
+            dist/nes-virtual
+            dist/mock_snes_core.so
+            dist/virtual-device-SHA256SUMS
+            dist/virtual-elf-header.txt
+            dist/virtual-elf-attributes.txt
+            build/virtual-kindle/launcher.log
+            build/virtual-kindle/game.log
+            build/virtual-kindle/launcher.ini
+            build/virtual-kindle/game.ini
           if-no-files-found: error
           retention-days: 30
 
