@@ -4,13 +4,13 @@ KindleHF's GitHub Actions workflow runs the ARMv7 frontend under **QEMU user-mod
 
 ## What is emulated
 
-- ARMv7 hard-float userspace execution through `qemu-arm`, using the Kindle firmware-derived sysroot produced by `build.sh`
+- ARMv7 hard-float userspace execution through `qemu-arm`; the production ARM binary is cross-compiled against the Kindle firmware-derived sysroot, while QEMU runs it with the runner's newer armhf glibc/GTK2 runtime to avoid incompatibilities in Kindle's legacy dynamic loader
 - A 600 × 800, 8-bit grayscale framebuffer
 - FBInk calls through a deterministic test stub
 - A synthetic evdev touchscreen fed through a FIFO
 - GTK2 rendering through Xvfb
 
-The workflow builds `dist/nes-virtual` with the same ARM compiler, Kindle GTK2 sysroot, frontend sources, and libxnes sources as the production binary. It uses a mock libretro SNES core so the game loop and display settings can be exercised without copyrighted ROMs or nondeterministic emulator performance.
+The workflow builds `dist/nes-virtual` with the same ARM compiler, Kindle GTK2 headers/sysroot, frontend sources, and libxnes sources as the production binary. For the QEMU execution stage it uses the ABI-compatible armhf GTK2 runtime installed on Ubuntu. It uses a mock libretro SNES core so the game loop and display settings can be exercised without copyrighted ROMs or nondeterministic emulator performance.
 
 ## What CI checks
 
