@@ -50,6 +50,7 @@ static enum EmulatorSystem active_system = SYSTEM_NONE;
 static GtkWidget *main_window, *game_window, *game_drawing_area;
 static int picker_requested;
 static int in_game, paused, menu_open;
+static int settings_dialog_open, touch_reset_requested;
 static unsigned touch_debug_events, touch_debug_reports, touch_debug_downs;
 static volatile sig_atomic_t quitting;
 static uint64_t next_game_update_ns, next_display_update_ns;
@@ -595,6 +596,7 @@ static void process_touch_point(int x, int y) {
             menu_open = 0; paused = 0; draw_game_ui(); render_game(1);
         } else if (rel_y >= settings_y && rel_y < settings_y + button_h) {
             show_display_settings_dialog(fbink_mode ? NULL : GTK_WINDOW(game_window));
+            touch_reset_requested = 1;
         } else if (rel_y >= library_y && rel_y < library_y + button_h) {
             exit_game();
         } else if (rel_y >= quit_y && rel_y < quit_y + button_h) {
@@ -686,11 +688,20 @@ static void poll_touch(void) {
                     touch_debug_downs++;
                 }
                 process_touch_point(first_x, first_y);
+                if (touch_reset_requested) break;
             }
             if (in_game) set_controller_mask(combined_mask);
             else if (!any_active && touch.was_active) set_controller_mask(0);
             touch.was_active = any_active;
         }
+    }
+    if (touch_reset_requested) {
+        int i;
+        while (read(touch.fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) { }
+        for (i = 0; i < MAX_TOUCH_POINTS; i++) touch.points[i].active = 0;
+        touch.was_active = 0;
+        release_controller();
+        touch_reset_requested = 0;
     }
 }
 
@@ -742,7 +753,7 @@ static gboolean game_tick(gpointer user_data) {
     uint64_t frame_start, frame_ns = 0, now;
     (void)user_data;
     if (quitting || !in_game) return FALSE;
-    poll_touch();
+    if (!settings_dialog_open) poll_touch();
     if (quitting || !in_game) { if (gtk_main_level() > 0) gtk_main_quit(); return FALSE; }
     if (paused) return TRUE;
     now = monotonic_ns();
@@ -891,7 +902,9 @@ static void show_display_settings_dialog(GtkWindow *parent) {
     g_signal_connect(fps_scale, "value-changed", G_CALLBACK(on_fps_scale_changed), fps_value);
     gtk_box_pack_start(GTK_BOX(box), fps_value, FALSE, FALSE, 4);
     gtk_widget_show_all(dialog);
+    if (in_game) settings_dialog_open = 1;
     response = gtk_dialog_run(GTK_DIALOG(dialog));
+    if (in_game) settings_dialog_open = 0;
     if (response == GTK_RESPONSE_ACCEPT) {
         fbink_mode = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fbink_check)) ? 1 : 0;
         max_fps = (int)(gtk_range_get_value(GTK_RANGE(fps_scale)) + 0.5);
