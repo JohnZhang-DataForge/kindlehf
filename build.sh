@@ -191,7 +191,7 @@ sha256sum dist/snes9x_libretro.so | tee dist/snes9x_libretro.so.sha256
     -Itests/virtual-device/include -Ivendor/FBInk -Ivendor/libxnes/src \
     -Ivendor/snes9x/libretro -Isrc $GTK_CFLAGS \
     src/main.c src/file_picker.c src/rom_compat.c src/snes_core.c \
-    src/framebuffer_blit.c tests/virtual-device/fbink_stub.c "\${XNES_SOURCES[@]}" \
+    src/framebuffer_blit.c tests/virtual-device/fbink_stub.c "${XNES_SOURCES[@]}" \
     -Wl,--gc-sections -Wl,--no-undefined -Wl,-rpath-link,"$SYSROOT/usr/lib" \
     $GTK_LIBS -lm -lrt -lpthread -ldl -o dist/nes-virtual
 "$STRIP" --strip-unneeded dist/nes-virtual
