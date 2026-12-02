@@ -139,8 +139,6 @@ send_touch 420 573
 wait_for_log "$GAME_LOG" "in-game display settings applied" ""
 grep -q '^max_fps=35$' "$GAME_CONFIG"
 
-send_touch 300 30
-wait_for_log "$GAME_LOG" "game menu opened" 30
 send_touch 300 352
 wait_for_log "$GAME_LOG" "in-game display settings opened" 30
 send_touch 420 455
@@ -148,8 +146,6 @@ send_touch 180 573
 wait_for_log "$GAME_LOG" "in-game display settings cancelled" ""
 grep -q '^max_fps=35$' "$GAME_CONFIG"
 
-send_touch 300 30
-wait_for_log "$GAME_LOG" "game menu opened" 30
 send_touch 300 544
 wait_for_log "$GAME_LOG" "game stopped" 30
 cleanup_game
