@@ -1295,6 +1295,7 @@ static void on_options_clicked(GtkButton *button, gpointer user_data) {
     gtk_widget_set_no_show_all(main_settings_view, FALSE);
     gtk_widget_show_all(main_settings_view);
     gtk_widget_set_no_show_all(main_settings_view, TRUE);
+    gtk_widget_grab_focus(main_settings_fbink_check);
     if (main_window) gtk_widget_queue_draw(main_window);
     g_timeout_add(150, refresh_main_launcher, NULL);
     fprintf(stderr, "KindleHF: launcher display settings page opened\n");
