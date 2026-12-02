@@ -2,7 +2,7 @@
 set -euo pipefail
 
 QEMU_ARM="$1"
-SYSROOT="$2"
+QEMU_ROOT="$2"
 APP="$3"
 MOCK_CORE="$4"
 WORK="$5"
@@ -11,6 +11,7 @@ mkdir -p "$WORK/us" "$WORK/saves"
 printf '\0' > "$WORK/us/virtual-test.sfc"
 export GDK_BACKEND=x11
 export GTK_IM_MODULE=none
+export LD_LIBRARY_PATH="/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf:/usr/lib"
 
 wait_for_log() {
     local logfile="$1" pattern="$2" attempts="$3"
@@ -31,7 +32,7 @@ env \
   KINDLEHF_VIRTUAL_DEVICE=1 \
   KINDLEHF_BROWSE_ROOT="$WORK/us" \
   KINDLEHF_SETTINGS_PATH="$LAUNCHER_CONFIG" \
-  "$QEMU_ARM" -L "$SYSROOT" "$APP" >"$LAUNCHER_LOG" 2>&1 &
+  "$QEMU_ARM" -L "$QEMU_ROOT" "$APP" >"$LAUNCHER_LOG" 2>&1 &
 LAUNCHER_PID=$!
 cleanup_launcher() {
     kill "$LAUNCHER_PID" 2>/dev/null || true
@@ -95,7 +96,7 @@ env \
   KINDLEHF_TOUCH_FIFO="$TOUCH_FIFO" \
   KINDLEHF_TEST_ROM="$WORK/us/virtual-test.sfc" \
   KINDLEHF_SNES_CORE="$MOCK_CORE" \
-  "$QEMU_ARM" -L "$SYSROOT" "$APP" >"$GAME_LOG" 2>&1 &
+  "$QEMU_ARM" -L "$QEMU_ROOT" "$APP" >"$GAME_LOG" 2>&1 &
 GAME_PID=$!
 cleanup_game() {
     kill "$GAME_PID" 2>/dev/null || true
@@ -189,7 +190,7 @@ env \
   KINDLEHF_TOUCH_FIFO="$TOUCH_FIFO" \
   KINDLEHF_TEST_ROM="$WORK/us/virtual-test.sfc" \
   KINDLEHF_SNES_CORE="$MOCK_CORE" \
-  "$QEMU_ARM" -L "$SYSROOT" "$APP" >"$GAME_LOG" 2>&1 &
+  "$QEMU_ARM" -L "$QEMU_ROOT" "$APP" >"$GAME_LOG" 2>&1 &
 GAME_PID=$!
 cleanup_game() {
     kill "$GAME_PID" 2>/dev/null || true
