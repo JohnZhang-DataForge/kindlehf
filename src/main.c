@@ -869,9 +869,10 @@ static gboolean game_tick(gpointer user_data) {
     uint64_t frame_start, frame_ns = 0, now;
     (void)user_data;
     if (quitting || !in_game) return FALSE;
-    if (!settings_dialog_open) poll_touch();
+    if (settings_dialog_open) return TRUE;
+    poll_touch();
     if (quitting || !in_game) { if (gtk_main_level() > 0) gtk_main_quit(); return FALSE; }
-    if (paused) return TRUE;
+    if (settings_dialog_open || paused) return TRUE;
     now = monotonic_ns();
     if (next_game_update_ns && now < next_game_update_ns) return TRUE;
     frame_start = now;
@@ -1018,62 +1019,97 @@ static void on_fps_scale_changed(GtkRange *range, gpointer user_data) {
     snprintf(value, sizeof(value), "%d FPS", (int)(gtk_range_get_value(range) + 0.5));
     gtk_label_set_text(GTK_LABEL(user_data), value);
 }
+static void on_display_settings_dialog_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    (void)user_data;
+    settings_dialog_open = 0;
+}
+
+static void on_display_settings_dialog_response(GtkDialog *dialog, gint response, gpointer user_data) {
+    GtkWidget *fbink_check, *fps_scale;
+    int old_fbink_mode;
+    (void)user_data;
+
+    fbink_check = GTK_WIDGET(g_object_get_data(G_OBJECT(dialog), "kindlehf-fbink-check"));
+    fps_scale = GTK_WIDGET(g_object_get_data(G_OBJECT(dialog), "kindlehf-fps-scale"));
+    old_fbink_mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(dialog), "kindlehf-old-fbink-mode"));
+
+    if (response == GTK_RESPONSE_ACCEPT && fbink_check && fps_scale) {
+        fbink_mode = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fbink_check)) ? 1 : 0;
+        max_fps = (int)(gtk_range_get_value(GTK_RANGE(fps_scale)) + 0.5);
+        if (max_fps < DISPLAY_FPS_MIN) max_fps = DISPLAY_FPS_MIN;
+        if (max_fps > DISPLAY_FPS_MAX) max_fps = DISPLAY_FPS_MAX;
+
+        if (save_display_settings() != 0)
+            show_plain_error_dialog(NULL, "Could not save display settings. Check that Kindle USB storage is writable.");
+
+        if (in_game) {
+            if (old_fbink_mode != fbink_mode) {
+                if (fbink_mode) {
+                    if (game_window) gtk_widget_hide(game_window);
+                } else if (game_window) {
+                    gtk_widget_show_all(game_window);
+                    gtk_window_fullscreen(GTK_WINDOW(game_window));
+                }
+                draw_game_ui();
+                render_game(1);
+                if (!fbink_mode && game_drawing_area)
+                    gtk_widget_queue_draw(game_drawing_area);
+            }
+            next_display_update_ns = monotonic_ns() +
+                (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
+        }
+    }
+
+    gtk_widget_destroy(GTK_WIDGET(dialog));
+}
+
 static void show_display_settings_dialog(GtkWindow *parent) {
     GtkWidget *dialog, *box, *description, *fbink_check, *fps_title, *fps_scale, *fps_value;
-    int response, old_fbink_mode = fbink_mode;
-    dialog = gtk_dialog_new_with_buttons("Display Settings", parent, GTK_DIALOG_MODAL,
+    GtkDialogFlags flags = GTK_DIALOG_MODAL;
+    int position = parent ? GTK_WIN_POS_CENTER_ON_PARENT : GTK_WIN_POS_CENTER;
+
+    if (settings_dialog_open) return;
+
+    if (parent) flags = (GtkDialogFlags)(flags | GTK_DIALOG_DESTROY_WITH_PARENT);
+    dialog = gtk_dialog_new_with_buttons("Display Settings", parent, flags,
                                          GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
                                          GTK_STOCK_APPLY, GTK_RESPONSE_ACCEPT, NULL);
-    gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
+    gtk_window_set_position(GTK_WINDOW(dialog), position);
     box = GTK_DIALOG(dialog)->vbox;
+
     description = gtk_label_new("GTK2 uses Kindle OS e-ink refreshing for a cleaner image and less ghosting. FBInk writes directly to the screen for faster updates, but causes more ghosting.");
     gtk_label_set_line_wrap(GTK_LABEL(description), TRUE);
     gtk_misc_set_alignment(GTK_MISC(description), 0.0f, 0.5f);
     gtk_box_pack_start(GTK_BOX(box), description, FALSE, FALSE, 10);
+
     fbink_check = gtk_check_button_new_with_label("FBInk direct mode (faster, more ghosting; recommended)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(fbink_check), fbink_mode != 0);
     gtk_box_pack_start(GTK_BOX(box), fbink_check, FALSE, FALSE, 8);
+
     fps_title = gtk_label_new("Maximum display FPS");
     gtk_misc_set_alignment(GTK_MISC(fps_title), 0.0f, 0.5f);
     gtk_box_pack_start(GTK_BOX(box), fps_title, FALSE, FALSE, 4);
+
     fps_scale = gtk_hscale_new_with_range(DISPLAY_FPS_MIN, DISPLAY_FPS_MAX, 1);
     gtk_scale_set_digits(GTK_SCALE(fps_scale), 0);
     gtk_scale_set_draw_value(GTK_SCALE(fps_scale), FALSE);
     gtk_range_set_value(GTK_RANGE(fps_scale), max_fps);
     gtk_box_pack_start(GTK_BOX(box), fps_scale, FALSE, FALSE, 4);
+
     fps_value = gtk_label_new("");
     on_fps_scale_changed(GTK_RANGE(fps_scale), fps_value);
     g_signal_connect(fps_scale, "value-changed", G_CALLBACK(on_fps_scale_changed), fps_value);
     gtk_box_pack_start(GTK_BOX(box), fps_value, FALSE, FALSE, 4);
+
+    g_object_set_data(G_OBJECT(dialog), "kindlehf-fbink-check", fbink_check);
+    g_object_set_data(G_OBJECT(dialog), "kindlehf-fps-scale", fps_scale);
+    g_object_set_data(G_OBJECT(dialog), "kindlehf-old-fbink-mode", GINT_TO_POINTER(fbink_mode));
+    g_signal_connect(dialog, "response", G_CALLBACK(on_display_settings_dialog_response), NULL);
+    g_signal_connect(dialog, "destroy", G_CALLBACK(on_display_settings_dialog_destroy), NULL);
+
+    settings_dialog_open = in_game;
     gtk_widget_show_all(dialog);
-    if (in_game) settings_dialog_open = 1;
-    response = gtk_dialog_run(GTK_DIALOG(dialog));
-    if (in_game) settings_dialog_open = 0;
-    if (response == GTK_RESPONSE_ACCEPT) {
-        fbink_mode = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(fbink_check)) ? 1 : 0;
-        max_fps = (int)(gtk_range_get_value(GTK_RANGE(fps_scale)) + 0.5);
-        if (max_fps < DISPLAY_FPS_MIN) max_fps = DISPLAY_FPS_MIN;
-        if (max_fps > DISPLAY_FPS_MAX) max_fps = DISPLAY_FPS_MAX;
-        if (save_display_settings() != 0) {
-            GtkWidget *error_dialog = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL,
-                GTK_MESSAGE_ERROR, GTK_BUTTONS_OK,
-                "Could not save display settings. Check that Kindle USB storage is writable.");
-            gtk_dialog_run(GTK_DIALOG(error_dialog));
-            gtk_widget_destroy(error_dialog);
-        }
-    }
-    gtk_widget_destroy(dialog);
-    if (response == GTK_RESPONSE_ACCEPT && in_game) {
-        if (old_fbink_mode != fbink_mode) {
-            if (fbink_mode) { if (game_window) gtk_widget_hide(game_window); }
-            else if (game_window) { gtk_widget_show_all(game_window); gtk_window_fullscreen(GTK_WINDOW(game_window)); }
-            draw_game_ui();
-            render_game(1);
-            if (!fbink_mode && game_drawing_area) gtk_widget_queue_draw(game_drawing_area);
-        }
-        next_display_update_ns = monotonic_ns() +
-            (1000000000ULL / (uint64_t)MAX(DISPLAY_FPS_MIN, MIN(max_fps, DISPLAY_FPS_MAX)));
-    }
 }
 static void on_options_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
