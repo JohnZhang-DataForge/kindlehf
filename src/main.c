@@ -712,6 +712,36 @@ static int bit_is_set(const unsigned long *bits, int bit) {
 }
 
 static int open_touch_device(void) {
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    const char *path = getenv("KINDLEHF_TOUCH_FIFO");
+    int fd;
+    if (!path || !*path) {
+        fprintf(stderr, "VKindle: KINDLEHF_TOUCH_FIFO is not configured\n");
+        fflush(stderr);
+        return -1;
+    }
+    fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "VKindle: cannot open touch FIFO %s: %s\n", path, strerror(errno));
+        fflush(stderr);
+        return -1;
+    }
+    memset(&touch, 0, sizeof(touch));
+    touch.fd = fd;
+    touch.x_code = ABS_X;
+    touch.y_code = ABS_Y;
+    touch.x_min = 0;
+    touch.x_max = screen_w - 1;
+    touch.y_min = 0;
+    touch.y_max = screen_h - 1;
+    touch.tracking_code = -1;
+    touch.slot_code = -1;
+    touch.slot_count = 1;
+    fprintf(stderr, "VKindle: virtual touchscreen ready (%dx%d) FIFO=%s\n",
+            screen_w, screen_h, path);
+    fflush(stderr);
+    return 0;
+#else
     int i;
     for (i = 0; i < INPUT_SCAN_LIMIT; i++) {
         char path[64];
@@ -778,6 +808,8 @@ static int open_touch_device(void) {
     return -1;
 }
 
+#endif
+}
 static int scale_axis(int v, int minv, int maxv, int outmax) {
     if (maxv <= minv) return 0;
     if (v < minv) v = minv;
@@ -1409,6 +1441,26 @@ int main(int argc, char **argv) {
     }
     memset(&fb_state, 0, sizeof(fb_state));
     fbink_get_state(&fb_cfg, &fb_state);
+#ifdef KINDLEHF_VIRTUAL_DEVICE
+    screen_w = 600;
+    screen_h = 800;
+    fb_state.view_width = (uint32_t)screen_w;
+    fb_state.view_height = (uint32_t)screen_h;
+    fb_state.screen_width = (uint32_t)screen_w;
+    fb_state.screen_height = (uint32_t)screen_h;
+    fb_state.bpp = 8;
+    fb_line_length = (uint32_t)screen_w;
+    fb_xoffset = fb_yoffset = 0;
+    fb_mem_len = (size_t)screen_w * (size_t)screen_h;
+    fb_mem = (uint8_t *)calloc(1, fb_mem_len);
+    if (!fb_mem) {
+        fprintf(stderr, "VKindle: cannot allocate virtual 8-bit framebuffer\n");
+        fbink_close(fbfd);
+        return 2;
+    }
+    fprintf(stderr, "VKindle: virtual Kindle Basic 10th Gen framebuffer 600x800 8bpp\n");
+    fflush(stderr);
+#else
     screen_w = (int)fb_state.view_width;
     screen_h = (int)fb_state.view_height;
     if (screen_w < 200 || screen_h < 300) {
@@ -1463,7 +1515,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "NES: framebuffer mapped; FBInk direct is the default renderer, GTK2 is optional\n");
         fflush(stderr);
     }
-
+#endif
     screen_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
     if (!screen_buf) { release_framebuffer_memory(); fbink_close(fbfd); return 2; }
     /* Reserve a clean top toolbar and a separate bottom controller zone.
@@ -1471,7 +1523,7 @@ int main(int argc, char **argv) {
        lower half of BACK/MENU/PAUSE on a 600x800 Kindle screen. */
     update_game_viewport(256, 240);
     game_buf = (uint8_t *)malloc((size_t)screen_w * screen_h);
-    if (!game_buf) { free(screen_buf); munmap(fb_mem, fb_mem_len); fb_mem = NULL; fbink_close(fbfd); return 2; }
+    if (!game_buf) { free(screen_buf); release_framebuffer_memory(); fbink_close(fbfd); return 2; }
 
     main_window = create_main_window();
     game_window = create_game_window();
