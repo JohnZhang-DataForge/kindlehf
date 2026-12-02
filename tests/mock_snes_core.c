@@ -7,6 +7,7 @@ static retro_environment_t environment_cb;
 static retro_video_refresh_t video_cb;
 static retro_input_state_t input_cb;
 static uint32_t frame[256 * 224];
+static uint8_t save_ram[32];
 
 void retro_set_environment(retro_environment_t cb) { environment_cb = cb; }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
@@ -24,6 +25,10 @@ bool retro_load_game(const struct retro_game_info *game) {
     return game && game->path && game->data && game->size > 0;
 }
 void retro_unload_game(void) {}
+void *retro_get_memory_data(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? save_ram : NULL; }
+size_t retro_get_memory_size(unsigned id) { return id == RETRO_MEMORY_SAVE_RAM ? sizeof(save_ram) : 0; }
+uint8_t mock_get_sram_first_byte(void) { return save_ram[0]; }
+void mock_set_sram_first_byte(uint8_t value) { save_ram[0] = value; }
 void retro_set_controller_port_device(unsigned port, unsigned device) { (void)port; (void)device; }
 void retro_get_system_av_info(struct retro_system_av_info *info) {
     memset(info, 0, sizeof(*info));
