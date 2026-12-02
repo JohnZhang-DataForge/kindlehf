@@ -59,6 +59,8 @@ static uint64_t next_game_update_ns, next_display_update_ns;
 static int fbink_mode = 1; /* Keep the previously working direct-FBInk renderer as default. */
 static int max_fps = 30;
 static void show_display_settings_dialog(GtkWindow *parent);
+static int save_display_settings(void);
+static void render_game(int full_refresh);
 static uint16_t scale_x_map[SCALE_MAP_MAX_DIM], scale_y_map[SCALE_MAP_MAX_DIM];
 static int scale_map_width, scale_map_height, scale_map_source_width, scale_map_source_height;
 static uint64_t perf_core_ns, perf_video_callback_ns, perf_render_ns;
